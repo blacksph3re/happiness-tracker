@@ -21,7 +21,7 @@
   import Users from './routes/Users.svelte'
   import Login from './routes/Login.svelte'
   import Toasts from './lib/Toasts.svelte'
-  import { clearTokens, signedIn } from './lib/api.js'
+  import { clearTokens, endThisSession, signedIn } from './lib/api.js'
   import { ensureMe, me, resetStore } from './lib/store.js'
   import { forgetDigest, watchForChanges } from './lib/revalidate.js'
   import SyncBadge from './lib/SyncBadge.svelte'
@@ -295,7 +295,9 @@
    * The push subscription goes first, while there is still a token to tell the
    * server with. Signing out means "stop telling me about pomodoros", and a
    * subscription does not expire with a token — left alone, the browser would
-   * go on being notified by an account nobody is signed in to.
+   * go on being notified by an account nobody is signed in to. Then the session
+   * itself, so that the tokens stop working rather than only being forgotten
+   * here, and the device leaves the list in Settings.
    *
    * Toasts go with the session: one about the account just left, still showing
    * over the sign-in form, reads as being about the next attempt.
@@ -305,6 +307,8 @@
     if (!mayNavigate('/login')) return
     clearToasts()
     await purgePush()
+    // After the purge, which needs the session to reach the server with.
+    await endThisSession()
     clearTokens()
     navigate('/login')
   }

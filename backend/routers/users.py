@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from deps import AdminUser, DbSession
 from models import Catalogue, User
 from schemas import PasswordReset, UserCreate, UserOut, UserUpdate
-from security import clear_totp, hash_password
+from security import clear_totp, end_sessions, hash_password
 from services import build_from_template, ensure_system_lists
 from templates import CATALOGUE_TEMPLATES
 
@@ -242,8 +242,8 @@ def reset_password(
     """
     user = _get_user(db, user_id)
     user.password_hash = hash_password(payload.new_password)
-    # A reset exists to lock someone out; leaving their tokens alive would not.
-    user.token_version += 1
+    # A reset exists to lock someone out; leaving their sign-ins alive would not.
+    end_sessions(db, user.id)
     db.commit()
 
 
@@ -277,7 +277,7 @@ def clear_user_totp(user_id: int, admin: AdminUser, db: DbSession) -> None:
     fastapi.HTTPException
         With status 404 when the user does not exist.
     """
-    clear_totp(_get_user(db, user_id))
+    clear_totp(db, _get_user(db, user_id))
     db.commit()
 
 

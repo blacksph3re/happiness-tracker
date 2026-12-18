@@ -120,3 +120,61 @@ def test_claiming_another_accounts_endpoint_takes_it_over(push_client, push_head
     assert taken.status_code == 201
     assert push_client.get("/api/push/subscriptions", headers=push_headers).json() == []
     assert len(push_client.get("/api/push/subscriptions", headers=other).json()) == 1
+
+
+def _session_of(headers):
+    import jwt as pyjwt
+
+    from config import get_settings
+
+    token = headers["Authorization"].removeprefix("Bearer ")
+    return pyjwt.decode(token, get_settings().signing_key, algorithms=["HS256"])["sid"]
+
+
+def test_ending_a_session_stops_notifying_the_device_it_registered(
+    push_client, push_headers
+):
+    # A lost phone stops being sent task titles the moment it is signed out.
+    phone = push_client.post(
+        "/api/login", json={"username": "admin", "password": "admin-password"}
+    ).json()
+    phone_headers = {"Authorization": f"Bearer {phone['access_token']}"}
+    push_client.post(
+        "/api/push/subscriptions", headers=phone_headers, json=SUBSCRIPTION
+    )
+    laptop = {
+        **SUBSCRIPTION,
+        "endpoint": "https://push.example.com/send/laptop",
+        "label": "Laptop",
+    }
+    push_client.post("/api/push/subscriptions", headers=push_headers, json=laptop)
+
+    ended = push_client.delete(
+        f"/api/me/sessions/{_session_of(phone_headers)}", headers=push_headers
+    )
+
+    assert ended.status_code == 204
+    left = push_client.get("/api/push/subscriptions", headers=push_headers).json()
+    assert [one["label"] for one in left] == ["Laptop"]
+
+
+def test_registering_again_from_a_new_session_moves_the_subscription_to_it(
+    push_client, push_headers
+):
+    # Signing out and in again on one browser: the endpoint is the same, and it
+    # now belongs to the new sign-in, so ending the old one leaves it alone.
+    push_client.post("/api/push/subscriptions", headers=push_headers, json=SUBSCRIPTION)
+    again = push_client.post(
+        "/api/login", json={"username": "admin", "password": "admin-password"}
+    ).json()
+    again_headers = {"Authorization": f"Bearer {again['access_token']}"}
+    push_client.post(
+        "/api/push/subscriptions", headers=again_headers, json=SUBSCRIPTION
+    )
+
+    push_client.delete(
+        f"/api/me/sessions/{_session_of(push_headers)}", headers=again_headers
+    )
+
+    listed = push_client.get("/api/push/subscriptions", headers=again_headers).json()
+    assert [one["label"] for one in listed] == [SUBSCRIPTION["label"]]

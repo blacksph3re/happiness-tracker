@@ -143,14 +143,6 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     """Argon2 hash of the password. The plaintext is never stored or logged."""
 
-    token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    """Bumped whenever every outstanding token for this account must stop working.
-
-    Tokens carry the value they were minted under, so changing a password
-    immediately invalidates sessions elsewhere without a server-side session
-    table to maintain.
-    """
-
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     """Whether the user may manage other users. Grants nothing else."""
 
@@ -232,6 +224,62 @@ class User(Base):
         back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
     """Every answer this user has recorded. Deleted along with the user."""
+
+
+class LoginSession(Base):
+    """One sign-in: a device holding tokens for an account.
+
+    Named for the login, so that it is never mistaken for a time-tracking
+    session. Every token carries its id as ``sid``, and a request is accepted
+    only while the row exists and has not expired, so deleting the row signs
+    that device out at its next request.
+
+    Holds no token material. The refresh token's generation is a number, and a
+    copy of the database still cannot sign anybody in without the signing key.
+    """
+
+    __tablename__ = "login_sessions"
+    # AUTOINCREMENT, so an id is never handed out twice: SQLite would otherwise
+    # give a deleted highest id to the next sign-in, and that sign-in would
+    # answer to the tokens of the session that just ended.
+    __table_args__ = (
+        Index("ix_login_sessions_user", "user_id"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    """Surrogate primary key, carried in every token as ``sid``."""
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    """Whose sign-in this is. Deleted with the account."""
+
+    label: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    """What the device called itself when it signed in, such as *Safari on iPhone*.
+
+    Sent by the client rather than read from the user agent: Safari on an iPad
+    reports a Mac, and only the page can see the touch screen and whether it
+    runs as the installed app.
+    """
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    """When the device signed in, naive UTC. The session ends a lifetime later."""
+
+    refreshed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    """When the refresh token last rotated, or the sign-in; naive UTC.
+
+    Idle expiry is derived from it on read, as is the minute in which the
+    previous refresh token is still answered.
+    """
+
+    generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    """The generation of the latest refresh token issued.
+
+    A refresh presenting it rotates; one presenting the generation before it,
+    within a minute of the rotation, is the same refresh repeated (a lost reply,
+    two tabs at once). Anything older is a copy in use, and ends the session.
+    """
 
 
 class Catalogue(Base):
@@ -1877,6 +1925,16 @@ class PushSubscription(Base):
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     """Whose device this is. Deleted with the account."""
+
+    session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("login_sessions.id", ondelete="CASCADE"), nullable=True
+    )
+    """The sign-in that registered this browser, deleted with it.
+
+    Ending a session is how a lost device is cut off, and a notification's title
+    is the task being worked on. NULL for a subscription stored before sign-ins
+    were recorded, until the browser re-registers on its next launch.
+    """
 
     endpoint: Mapped[str] = mapped_column(Text, nullable=False)
     """Where the push service takes messages for this browser.

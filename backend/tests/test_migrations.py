@@ -847,3 +847,75 @@ def test_the_budget_switches_are_dropped_in_place_and_every_rule_kept(migrated):
         (None,),
         (None,),
     ]
+
+
+SIGN_INS = "c3d8e5f1a7b9"
+"""The revision that records sign-ins and retires ``users.token_version``."""
+
+
+def test_sign_ins_are_recorded_without_rebuilding_users_or_subscriptions(migrated):
+    """``login_sessions`` is new; ``users`` and ``push_subscriptions`` stay put.
+
+    ``users`` is what nearly every table points at, so dropping
+    ``token_version`` in place leaves every row naming it where it was. The
+    subscription's link to its sign-in is a nullable column with no default,
+    which SQLite adds in place, foreign key and all. Measured either side.
+    """
+    chain = revisions()
+    upgrade(chain[chain.index(SIGN_INS) - 1])
+
+    db = sqlite3.connect(migrated)
+    db.executescript(
+        """
+        INSERT INTO users (id, username, password_hash, is_admin, token_version)
+             VALUES (1, 'alice', 'h', 1, 3);
+        INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, label)
+             VALUES (1, 1, 'https://push.example.com/a', 'k', 'a', 'Phone');
+        """
+    )
+    db.commit()
+
+    def rootpages():
+        return dict(
+            db.execute(
+                "SELECT name, rootpage FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        )
+
+    def columns(table):
+        return [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
+
+    before = rootpages()
+    upgrade(SIGN_INS)
+    after = rootpages()
+
+    assert after["users"] == before["users"], "users was rebuilt"
+    assert after["push_subscriptions"] == before["push_subscriptions"], (
+        "push_subscriptions was rebuilt"
+    )
+    assert "login_sessions" not in before and "login_sessions" in after
+    assert "token_version" not in columns("users")
+    assert any(
+        row[2] == "login_sessions" and row[3] == "session_id"
+        for row in db.execute("PRAGMA foreign_key_list(push_subscriptions)")
+    ), "session_id was added without its foreign key"
+    assert db.execute("SELECT id, username FROM users").fetchall() == [(1, "alice")]
+    assert db.execute(
+        "SELECT endpoint, session_id FROM push_subscriptions"
+    ).fetchall() == [("https://push.example.com/a", None)]
+    assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    from alembic.config import Config
+
+    from alembic import command
+
+    config = Config()
+    config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+    command.downgrade(config, "-1")
+    # The positive control: the downgrade does rebuild the table, and the
+    # measurement above sees a rebuild when there is one.
+    assert rootpages()["push_subscriptions"] != after["push_subscriptions"]
+    assert "login_sessions" not in rootpages()
+    assert db.execute("SELECT token_version FROM users").fetchall() == [(0,)]
+    assert "session_id" not in columns("push_subscriptions")
+    assert db.execute("SELECT count(*) FROM push_subscriptions").fetchone() == (1,)

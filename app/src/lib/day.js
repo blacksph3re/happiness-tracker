@@ -131,6 +131,32 @@ export function dayLabel(key, { withYear = false } = {}) {
 }
 
 /**
+ * Render a UTC instant as the local day it fell on, relative to today.
+ *
+ * `today` and `yesterday` by name, any other day as a short date that names its
+ * year when it is not today's. Today comes from the caller, which passes
+ * `$currentDay` when it draws, so the words move at midnight.
+ *
+ * @param {string} instant An ISO instant without a zone, as the API sends one.
+ * @param {string} todayKey Today, as `YYYY-MM-DD`.
+ * @param {{clock?: boolean}} [options] `clock` adds the local time to today
+ *   and yesterday, which a date further back does without.
+ * @returns {string} Such as `yesterday 21:40`, `9 Nov` or `2 Jul 2025`.
+ */
+export function momentLabel(instant, todayKey, { clock = false } = {}) {
+  const local = new Date(Date.parse(`${instant}Z`))
+  const key = toKey(local)
+  const time = `${String(local.getHours()).padStart(2, '0')}:${String(local.getMinutes()).padStart(2, '0')}`
+  if (key === todayKey) return clock ? `today ${time}` : 'today'
+  if (key === shiftDay(todayKey, -1)) return clock ? `yesterday ${time}` : 'yesterday'
+  return local.toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'short',
+    ...(key.slice(0, 4) !== todayKey.slice(0, 4) ? { year: 'numeric' } : {}),
+  })
+}
+
+/**
  * How many days in a row, up to and including `from`, appear in `days`.
  *
  * Counted back from today when today is there and from yesterday when it is

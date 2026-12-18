@@ -1,6 +1,6 @@
 import { derived, get, writable } from 'svelte/store'
 
-import { refreshOnce, tokenHolder, whenHoldingWrites } from './api.js'
+import { UNREACHABLE, refreshOnce, tokenHolder, whenHoldingWrites } from './api.js'
 import {
   appendIntent,
   askToPersist,
@@ -468,8 +468,17 @@ async function sendChunk(chunk) {
   // to `blocked` skipped that step for writes alone, so a queue flushing after
   // a quiet stretch reported the server refusing the device outright, for the
   // most ordinary reason there is.
-  if (response?.status === 401 && (await refreshOnce())) {
-    ;({ data, error, response } = await send())
+  if (response?.status === 401) {
+    let renewed = false
+    try {
+      renewed = await refreshOnce()
+    } catch (failure) {
+      // The refresh got no answer, or a server error: not a refusal, so not
+      // `blocked`. Everything stays queued for the next trigger.
+      if (failure.message === UNREACHABLE) connection.set('offline')
+      return false
+    }
+    if (renewed) ({ data, error, response } = await send())
   }
 
   // No response at all: the request never reached a server. Everything stays

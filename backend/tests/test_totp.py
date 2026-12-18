@@ -184,6 +184,36 @@ def test_a_correct_code_clears_the_failures(client, enrolled):
     assert sign_in(client).status_code == 200
 
 
+def test_the_password_step_starts_no_session_and_the_code_step_does(
+    client, enrolled, tmp_path
+):
+    def count():
+        with sqlite3.connect(tmp_path / "test.db") as db:
+            return db.execute("SELECT count(*) FROM login_sessions").fetchone()[0]
+
+    held = count()
+    challenge = sign_in(client).json()["totp_token"]
+    assert count() == held
+
+    tokens = client.post(
+        "/api/login/totp",
+        json={
+            "totp_token": challenge,
+            "code": pyotp.TOTP(enrolled).now(),
+            "device": "Firefox on Linux",
+        },
+    ).json()
+
+    assert count() == held + 1
+    mine = client.get(
+        "/api/me/sessions",
+        headers={"Authorization": f"Bearer {tokens['access_token']}"},
+    ).json()
+    assert [(one["label"], one["current"]) for one in mine if one["current"]] == [
+        ("Firefox on Linux", True)
+    ]
+
+
 def test_refresh_never_challenges_an_enrolled_account(client, enrolled):
     tokens = client.post(
         "/api/login/totp",
@@ -400,16 +430,18 @@ def test_the_break_glass_script_signs_the_account_out_everywhere(
     client, admin_headers, enrolled, tmp_path
 ):
     before = sqlite3.connect(tmp_path / "test.db")
-    version = before.execute("SELECT token_version FROM users WHERE id=1").fetchone()[0]
+    held = before.execute("SELECT count(*) FROM login_sessions WHERE user_id=1")
+    assert held.fetchone()[0] > 0
     before.close()
 
     run_clear_totp_script(tmp_path / "test.db", "admin")
 
     after = sqlite3.connect(tmp_path / "test.db")
-    bumped = after.execute("SELECT token_version FROM users WHERE id=1").fetchone()[0]
-    after.close()
+    left = after.execute("SELECT count(*) FROM login_sessions WHERE user_id=1")
     # So this cannot be done to somebody quietly.
-    assert bumped > version
+    assert left.fetchone()[0] == 0
+    after.close()
+    assert client.get("/api/me", headers=admin_headers).status_code == 401
 
 
 def test_the_break_glass_script_reports_an_unknown_account(client, tmp_path):

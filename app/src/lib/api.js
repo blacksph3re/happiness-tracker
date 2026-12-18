@@ -1,7 +1,7 @@
 import { writable } from 'svelte/store'
 
 import { client } from './generated/client.gen'
-import { refreshAccessToken as refreshCall } from './generated/sdk.gen'
+import { endMySession, refreshTokens as refreshCall } from './generated/sdk.gen'
 import { pushToast } from './toasts.js'
 
 const ACCESS_KEY = 'ht.access'
@@ -21,6 +21,23 @@ function accessToken() {
 }
 
 /**
+ * Read the stored access token's claims, unverified.
+ *
+ * @returns {Record<string, unknown>|null} The claims, or null when there is no
+ *   readable token.
+ */
+function tokenClaims() {
+  const token = accessToken()
+  if (!token) return null
+  try {
+    const [, body] = token.split('.')
+    return JSON.parse(atob(body.replace(/-/g, '+').replace(/_/g, '/')))
+  } catch {
+    return null
+  }
+}
+
+/**
  * Whose token this is, read from the token itself.
  *
  * Not a substitute for asking the server — nothing is authorised on the
@@ -31,16 +48,19 @@ function accessToken() {
  * @returns {number|null} The account id, or null when there is no readable token.
  */
 export function tokenHolder() {
-  const token = accessToken()
-  if (!token) return null
-  try {
-    const [, body] = token.split('.')
-    const claims = JSON.parse(atob(body.replace(/-/g, '+').replace(/_/g, '/')))
-    const id = Number(claims.sub)
-    return Number.isInteger(id) ? id : null
-  } catch {
-    return null
-  }
+  const id = Number(tokenClaims()?.sub)
+  return Number.isInteger(id) ? id : null
+}
+
+/**
+ * Which sign-in this device holds, read from the token: what a sign-out asks
+ * the server to end.
+ *
+ * @returns {number|null} The session id, or null when there is no readable token.
+ */
+export function sessionId() {
+  const id = tokenClaims()?.sid
+  return Number.isInteger(id) ? id : null
 }
 
 /** Persist a freshly issued token pair and mark the session as active. */
@@ -48,6 +68,35 @@ export function storeTokens({ access_token, refresh_token }) {
   localStorage.setItem(ACCESS_KEY, access_token)
   if (refresh_token) localStorage.setItem(REFRESH_KEY, refresh_token)
   signedIn.set(true)
+}
+
+/**
+ * How long a sign-out waits for the server to end its session.
+ *
+ * Bounded, as everything a sign-out sends is: a connection that neither
+ * answers nor fails must not hold the press.
+ */
+const END_SESSION_WAIT = 5000
+
+/**
+ * Ask the server to end this device's sign-in, before its tokens are dropped.
+ *
+ * Best effort, as the push purge before it is. Offline, the sign-out still
+ * happens here; the session expires on its own, or another device ends it
+ * from Settings.
+ *
+ * @returns {Promise<void>}
+ */
+export async function endThisSession() {
+  const sid = sessionId()
+  if (sid === null) return
+  try {
+    await unwrap(() =>
+      endMySession({ path: { session_id: sid }, signal: AbortSignal.timeout(END_SESSION_WAIT) })
+    )
+  } catch {
+    // Never block a sign-out: leaving is what the person asked for.
+  }
 }
 
 /** Forget every stored token and mark the session as ended. */
@@ -58,18 +107,40 @@ export function clearTokens() {
 }
 
 /**
- * Trade the stored refresh token for a new access token.
+ * Trade the stored refresh token for a new pair.
  *
- * @returns {Promise<boolean>} True when a usable access token is now stored.
+ * The reply carries the refresh token that replaces the one sent, which the
+ * server answers again only for a minute. Tabs share the stored pair, so a tab
+ * that refreshes a moment after another simply sends the newer one, and two
+ * that race send the same one within that minute.
+ *
+ * Only a 401 is a refusal. No answer at all — a lost signal, a reload cutting
+ * the request off — and a server error say nothing about the token, which may
+ * well still be good: read as refusals, they cleared the tokens every tab of
+ * the browser shares.
+ *
+ * @returns {Promise<boolean>} True when a usable access token is now stored,
+ *   false when the server refused the refresh token.
+ * @throws {Error} When the server could not be reached or failed to answer;
+ *   carries `.status` for the latter.
  */
 async function ensureFreshToken() {
   const refresh_token = localStorage.getItem(REFRESH_KEY)
   if (!refresh_token) return false
-  const { data } = await refreshCall({ body: { refresh_token }, auth: false })
-  if (!data) return false
+  const { data, error, response } = await refreshCall({ body: { refresh_token }, auth: false })
+  if (!response) throw new Error(UNREACHABLE)
+  if (response.status === 401) return false
+  if (!response.ok) {
+    const failure = new Error(describeFailure(error, response.status))
+    failure.status = response.status
+    throw failure
+  }
   storeTokens(data)
   return true
 }
+
+/** What a request that never reached a server fails with; `quietly` reads it as offline. */
+export const UNREACHABLE = 'Could not reach the server. Check your connection.'
 
 /**
  * Turn an error body into one sentence a person can act on.
@@ -124,6 +195,9 @@ let refreshing = null
 /**
  * Refresh at most once at a time, however many calls hit 401 together.
  *
+ * Rejects, for every caller sharing it, when the refresh got no answer or a
+ * server error rather than a refusal (see `ensureFreshToken`).
+ *
  * Exported for `sync.js`'s own queue drain, which talks to the same endpoint
  * this refreshes the token for but cannot go through `unwrap` — it needs the
  * raw response to tell a merge from a conflict, where `unwrap` would just
@@ -164,9 +238,11 @@ export async function unwrap(call) {
   // A request that never reached a server - the process stopped, the network
   // dropped - resolves with no response at all. Every check below reads one, so
   // this has to be answered first, and answered as the connection failure it is.
-  if (!response) throw new Error('Could not reach the server. Check your connection.')
+  if (!response) throw new Error(UNREACHABLE)
 
   if (response.status === 401 && hadSession) {
+    // A refresh that got no answer rejects out of here, as unreachable, before
+    // anything below can take it for a refusal and clear the tokens.
     if (await refreshOnce()) {
       ;({ data, error, response } = await call())
     }

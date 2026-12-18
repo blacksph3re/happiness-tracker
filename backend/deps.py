@@ -5,8 +5,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from database import get_db
-from models import User
-from security import ACCESS_TOKEN_TYPE, TokenError, decode_token
+from models import LoginSession, User
+from security import authenticate
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -22,20 +22,52 @@ expired one, or a valid user from an unknown one.
 """
 
 
-def get_current_user(
+def get_current_session(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
     db: Annotated[Session, Depends(get_db)],
-) -> User:
-    """Resolve the user behind the request's bearer token.
+) -> LoginSession:
+    """Resolve the sign-in behind the request's bearer token.
 
-    The user is re-loaded on every request, so deleting an account, or changing
-    its password, takes effect immediately even though the tokens themselves are
-    stateless.
+    The session row is read on every request, so ending a sign-in — from the
+    devices list, by a password change, by an admin — takes effect at that
+    device's next request, even though the tokens themselves are stateless.
 
     Parameters
     ----------
     credentials : fastapi.security.HTTPAuthorizationCredentials or None
         Parsed ``Authorization`` header, if present.
+    db : sqlalchemy.orm.Session
+        Active database session.
+
+    Returns
+    -------
+    LoginSession
+        The live sign-in the token belongs to.
+
+    Raises
+    ------
+    fastapi.HTTPException
+        With status 401 if the token is absent, malformed, expired, of the
+        wrong type, or names a sign-in that has ended or was never recorded.
+    """
+    if credentials is None or not credentials.credentials:
+        raise CREDENTIALS_ERROR
+    session = authenticate(db, credentials.credentials)
+    if session is None:
+        raise CREDENTIALS_ERROR
+    return session
+
+
+def get_current_user(
+    session: Annotated[LoginSession, Depends(get_current_session)],
+    db: Annotated[Session, Depends(get_db)],
+) -> User:
+    """Resolve the user behind the request's bearer token.
+
+    Parameters
+    ----------
+    session : LoginSession
+        The live sign-in the token belongs to.
     db : sqlalchemy.orm.Session
         Active database session.
 
@@ -47,24 +79,16 @@ def get_current_user(
     Raises
     ------
     fastapi.HTTPException
-        With status 401 if the token is absent, malformed, expired, of the
-        wrong type, names a user that no longer exists, or was minted before
-        the account's password last changed.
+        With status 401 if the account no longer exists.
     """
-    if credentials is None or not credentials.credentials:
-        raise CREDENTIALS_ERROR
-    try:
-        claims = decode_token(credentials.credentials, ACCESS_TOKEN_TYPE)
-    except TokenError:
-        raise CREDENTIALS_ERROR from None
-    user = db.get(User, int(claims["sub"]))
+    user = db.get(User, session.user_id)
     if user is None:
-        raise CREDENTIALS_ERROR
-    # A token minted before the last password change is no longer this account's.
-    if claims.get("ver", 0) != user.token_version:
         raise CREDENTIALS_ERROR
     return user
 
+
+CurrentSession = Annotated[LoginSession, Depends(get_current_session)]
+"""Dependency yielding the sign-in that made the request."""
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 """Dependency yielding the authenticated user."""

@@ -215,16 +215,25 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1)
     """The plaintext password. Excluded from logs and never echoed back."""
 
+    device: str | None = Field(default=None, max_length=80)
+    """What the device calls itself, such as *Safari on iPhone*, for the list of
+    signed-in devices. Named by the client, which alone can tell an iPad from a
+    Mac and the installed app from a tab."""
+
 
 class RefreshRequest(BaseModel):
-    """A refresh token exchanged for a new access token."""
+    """A refresh token exchanged for a new pair."""
 
     refresh_token: str
     """The token issued alongside the access token at login."""
 
 
 class TokenPair(BaseModel):
-    """Tokens handed out on a successful login."""
+    """Tokens handed out on a successful login, and on every refresh.
+
+    A refresh hands out a new refresh token too: the one presented is replaced,
+    and keeps being answered only briefly (see `security.REFRESH_GRACE`).
+    """
 
     access_token: str
     """Bearer token presented on subsequent requests."""
@@ -278,6 +287,11 @@ class TotpChallenge(BaseModel):
     code: str = Field(min_length=1, max_length=16)
     """The digits from the authenticator app."""
 
+    device: str | None = Field(default=None, max_length=80)
+    """What the device calls itself, such as *Safari on iPhone*, for the list of
+    signed-in devices. Named by the client, which alone can tell an iPad from a
+    Mac and the installed app from a tab."""
+
 
 class TotpEnrolment(BaseModel):
     """What an authenticator app needs to start holding an account."""
@@ -297,19 +311,6 @@ class TotpCode(BaseModel):
 
     code: str = Field(min_length=1, max_length=16)
     """The digits from the authenticator app."""
-
-
-class AccessToken(BaseModel):
-    """A newly minted access token returned by the refresh endpoint."""
-
-    access_token: str
-    """Bearer token presented on subsequent requests."""
-
-    token_type: str
-    """Always ``bearer``."""
-
-    expires_in: int
-    """Seconds until `access_token` expires."""
 
 
 class UserOut(BaseModel):
@@ -345,6 +346,33 @@ class MeOut(UserOut):
 
     Enrolment begun and abandoned reads as False, which is the same thing login
     believes — one answer about a half-finished enrolment, not two."""
+
+    session_idle_seconds: int
+    """How long a device may go unused before it is signed out."""
+
+    session_lifetime_seconds: int
+    """How long a sign-in lasts at most, however much it is used."""
+
+
+class LoginSessionOut(BaseModel):
+    """One signed-in device, as the list in Settings shows it."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    """The session's id, as ``DELETE /api/me/sessions/{id}`` takes it."""
+
+    label: str | None
+    """What the device called itself when it signed in."""
+
+    created_at: datetime
+    """When it signed in, UTC."""
+
+    refreshed_at: datetime
+    """When it last renewed its tokens, UTC: last seen, to the access token's hour."""
+
+    current: bool
+    """Whether this is the device asking."""
 
 
 def _password_field() -> FieldInfo:

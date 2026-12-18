@@ -68,7 +68,7 @@ Imports point **inward to the shared zone, never across**:
 | Routers | `catalogues.py`, `answers.py`, `stats.py` | `projects.py`, `time.py` | `pomodoro.py` | `todos.py` | `auth.py`, `users.py`, `admin.py`, `changes.py`, `sync.py` |
 | Services | `services/wellbeing.py` | `services/timetrack.py`, `services/holidays.py` | `services/pomodoro.py` | `services/todos.py` | `services/clock.py`; `services/__init__.py` re-exports all |
 | Routes | `routes/wellbeing/` | `routes/time/` | `routes/pomodoro/` | `routes/todos/` | `routes/` — Landing, Login, Settings, Users |
-| Lib | `lib/wellbeing/` | `lib/time/` | `lib/pomodoro/` | `lib/todos/` | `lib/store.js`, `api.js`, `router.js`, `clock.js`, `day.js`, `period.js`, `habits.js`, `Swimlanes.svelte`, `pointer-label.svelte.js`, `dismiss.svelte.js`, `facets.js`, `series.js`, `format.js`, `resource.svelte.js`, `palette.js`, `icons.js`, `IconPicker.svelte`, `focus-mode.js`, `todo-settings.js`, `Frame.svelte`, `theme.svelte.js` |
+| Lib | `lib/wellbeing/` | `lib/time/` | `lib/pomodoro/` | `lib/todos/` | `lib/store.js`, `api.js`, `router.js`, `clock.js`, `day.js`, `period.js`, `habits.js`, `Swimlanes.svelte`, `pointer-label.svelte.js`, `dismiss.svelte.js`, `facets.js`, `series.js`, `format.js`, `resource.svelte.js`, `palette.js`, `icons.js`, `IconPicker.svelte`, `focus-mode.js`, `todo-settings.js`, `Frame.svelte`, `theme.svelte.js`, `device-label.js` |
 
 - Something two zones need belongs in shared; the move is the signal it always
   was. Move only what is shared — nothing about a *task* left `lib/todos/`.
@@ -134,7 +134,10 @@ Imports point **inward to the shared zone, never across**:
 - **Every SDK call goes through `unwrap`** (or `quietly`/`attempt`, built on it),
   which renews an expired access token. Tokens live an hour; a raw call made by a
   tab back from a night away reads the 401 as no answer. The change check did
-  exactly that until a reload.
+  exactly that until a reload. Only a 401 from `/api/refresh` is a refusal: no
+  answer rejects as unreachable and a server error as a failure, both keeping
+  the tokens (a reload mid-refresh once signed out every tab), and the drain
+  reads them as offline, never `blocked`.
 
 ## Sync and the outbox
 
@@ -159,9 +162,10 @@ Imports point **inward to the shared zone, never across**:
   all. Signals derived from a sync reply (notices, refusal toasts) are published
   only after the answered intents are retired.
 - **Accounts on one device**: queued writes carry their account; sign-out sends
-  them first (≤5s), then asks. Queue, refusals (`unread:<id>`) and snapshot are
-  per account and re-read when the token changes. `quietly` drops a reply for an
-  account no longer signed in.
+  them first (≤5s), then asks, then purges push, ends its session on the server
+  (best-effort, ≤5s) and only then clears the tokens. Queue, refusals
+  (`unread:<id>`) and snapshot are per account and re-read when the token
+  changes. `quietly` drops a reply for an account no longer signed in.
 - An online-only page puts its server controls in one
   `<fieldset disabled={offline}>`.
 
@@ -405,7 +409,9 @@ JS (dropdowns, modals, tooltips) is not imported, as nothing used it.
   pomodoros are never announced; the payload is append-only and the handler
   always shows something; sign-out purges the subscription (server first, then
   browser); subscriptions key on endpoint alone, never sent back out; clients
-  re-register on launch.
+  re-register on launch. A subscription belongs to the sign-in that registered
+  it last (`session_id`, `ON DELETE CASCADE`): ending a session stops its
+  notifications.
 
 ## Wellbeing
 
@@ -545,11 +551,21 @@ them; read the first failure in a worker, not the crop after it.
   the server" with the connection held open, not cut. Before going offline, wait
   for the reads the offline path needs (`waitForResponse` by path): a visible
   page has not necessarily read anything, and under load the switch overtook a
-  tag rule's read.
+  tag rule's read. The reverse holds too: a read still in the air lands after
+  the switch and says the server answered, so wait for quiet (`networkidle`)
+  before going offline, expiring a token or routing `/api/refresh` — and route
+  before expiring, or a read in between refreshes for real.
 - **Fixtures**: seeds write what the app would; `makeTodos` names tasks with
   `crypto.randomUUID()`; `openTasks` stores the grouping before navigating; switch
   groupings by clicking pills on one page, and wait for the grouping pill, not
-  tabs; warm a snapshot on its last load. A touch press lifts on a timer — wait
+  tabs; warm a snapshot on its last load. `account.tokens` (the page's) and
+  `account.api` are two sign-ins, so the API still answers after the page signs
+  out. The `page` fixture puts its original token pair back on every load, so
+  once a refresh has rotated it a reload hands the page a replaced token; a test
+  needing a device of its own opens a context (`anotherDevice` in
+  `e2e/sessions.spec.js`). Backend tests move a session through time by aging
+  its stored times (`age` in `test_sessions.py`): PyJWT checks `iat` against
+  the real clock. A touch press lifts on a timer — wait
   for `[data-carrying]` before moving. Scroll a target into the middle of a
   sticky scroll box before tapping it (`intoView`). On macOS, place a textarea
   caret with `setSelectionRange`, not End. Screenshots
@@ -581,21 +597,15 @@ them; read the first failure in a worker, not the crop after it.
   `copy_from=`.
 - Before deploying a migration, rehearse on a copy of production: upgrade, row
   counts, `PRAGMA foreign_key_check` and `integrity_check`, boot the ORM. Delete
-  the copy. The container migrates on start — deploying *is* migrating.
+  the copy. The app migrates on start — deploying *is* migrating.
 
 ## Versioning and deploy
 
 - `backend/pyproject.toml` and `app/package.json` carry one version, bumped
   together with `uv run python scripts/bump_version.py X.Y.Z`
   (`tests/test_version.py` enforces it). On 0.x a feature is minor, a fix a
-  patch. Images are tagged by version; Settings → About shows the running one.
-- Steps are in `deploy/README.md` and `DEPLOYMENT_PLAN.md`. Before each deploy,
-  a fresh `happiness-dump` to `backup/pre-X.Y.Z.sqlite` on the server.
-- **Build with `docker buildx build --pull --platform linux/amd64`.** The builder
-  and runtime `latest` tags move independently; the Dockerfile's final stage
-  imports the server's dependencies so a mismatch fails the build. A new Python
-  under `latest` gets the backend suite on that version and a side-by-side run of
-  old and new images against a production copy.
+  patch. Settings → About shows the running one.
+- Before deploying, read `deploy/README.md`, which is not committed.
 
 ## Settled decisions
 
@@ -605,10 +615,11 @@ Do not reopen without being asked.
 | --- | --- |
 | Secrets | `JWT_SECRET`, `TOTP_ENCRYPTION_KEY`, `ADMIN_PASSWORD` have no defaults; the server refuses to start without them. The two keys stay separate |
 | VAPID keys | Optional, all three or none; absent means push is off. Rotating them silently re-enrols every device. Never in the database |
-| Second factor | TOTP, opt-in, at login only. No recovery codes: an admin clears a user, `scripts/clear_totp.py` clears an admin. Clearing bumps `token_version` |
+| Second factor | TOTP, opt-in, at login only. No recovery codes: an admin clears a user, `scripts/clear_totp.py` clears an admin. Clearing ends every sign-in, the asker's included |
+| Sign-ins | A row per device (`login_sessions`), named by the client (`lib/device-label.js`); every token carries `sid`, and each request reads the row. Refresh tokens rotate; the one replaced is answered again for a minute (two tabs racing), and after that presenting it ends the session. Ends unused for 14 days or a year after signing in, both derived on read. A password change ends every other device; an admin reset and clearing TOTP end all. Ids are `AUTOINCREMENT`, as a reused id would revive an ended session's tokens. No IP, no location, no rename, no sign-out-all; admins see only their own |
 | Login attempts | 5 failures per submitted username per 15 minutes, in memory; never keyed on IP. Locked usernames answer 429 whether or not they exist |
 | Schema | The server never creates tables |
-| Deployment | A VM behind nginx (TLS, second auth layer). The domain is an environment variable, never in the repo |
+| Deployment | Nothing about it in the repo: no domain, host, path or setup. It lives in the uncommitted `deploy/` and `DEPLOYMENT_PLAN.md` |
 | Production dependencies | Only what the server imports: plain `fastapi` and `uvicorn`, never `fastapi[standard]`. `httpx2` (Starlette's test client), `beartype` and `holidays` (the public-holiday reference) are dev-only. `.dockerignore` keeps tests, seeds and generators out; `clear_totp.py` ships |
 | TypeScript | Held at 6 for `openapi-ts` until it supports 7 |
 | Answers | Never deleted; re-answering overwrites (last write wins on the device clock) |

@@ -5,26 +5,6 @@ export type ClientOptions = {
 };
 
 /**
- * AccessToken
- *
- * A newly minted access token returned by the refresh endpoint.
- */
-export type AccessToken = {
-    /**
-     * Access Token
-     */
-    access_token: string;
-    /**
-     * Token Type
-     */
-    token_type: string;
-    /**
-     * Expires In
-     */
-    expires_in: number;
-};
-
-/**
  * AnswerOut
  *
  * An answer as exposed by the API.
@@ -347,6 +327,10 @@ export type LoginRequest = {
      * Password
      */
     password: string;
+    /**
+     * Device
+     */
+    device?: string | null;
 };
 
 /**
@@ -386,6 +370,34 @@ export type LoginResult = {
 };
 
 /**
+ * LoginSessionOut
+ *
+ * One signed-in device, as the list in Settings shows it.
+ */
+export type LoginSessionOut = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Label
+     */
+    label: string | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Refreshed At
+     */
+    refreshed_at: string;
+    /**
+     * Current
+     */
+    current: boolean;
+};
+
+/**
  * MeOut
  *
  * The signed-in account, plus the rules its own forms have to obey.
@@ -418,6 +430,14 @@ export type MeOut = {
      * Totp Enabled
      */
     totp_enabled: boolean;
+    /**
+     * Session Idle Seconds
+     */
+    session_idle_seconds: number;
+    /**
+     * Session Lifetime Seconds
+     */
+    session_lifetime_seconds: number;
 };
 
 /**
@@ -980,7 +1000,7 @@ export type QuestionUpdate = {
 /**
  * RefreshRequest
  *
- * A refresh token exchanged for a new access token.
+ * A refresh token exchanged for a new pair.
  */
 export type RefreshRequest = {
     /**
@@ -1647,7 +1667,10 @@ export type TodoStepOut = {
 /**
  * TokenPair
  *
- * Tokens handed out on a successful login.
+ * Tokens handed out on a successful login, and on every refresh.
+ *
+ * A refresh hands out a new refresh token too: the one presented is replaced,
+ * and keeps being answered only briefly (see `security.REFRESH_GRACE`).
  */
 export type TokenPair = {
     /**
@@ -1682,6 +1705,10 @@ export type TotpChallenge = {
      * Code
      */
     code: string;
+    /**
+     * Device
+     */
+    device?: string | null;
 };
 
 /**
@@ -2015,30 +2042,30 @@ export type LoginTotpResponses = {
 
 export type LoginTotpResponse = LoginTotpResponses[keyof LoginTotpResponses];
 
-export type RefreshAccessTokenData = {
+export type RefreshTokensData = {
     body: RefreshRequest;
     path?: never;
     query?: never;
     url: '/api/refresh';
 };
 
-export type RefreshAccessTokenErrors = {
+export type RefreshTokensErrors = {
     /**
      * Validation Error
      */
     422: HttpValidationError;
 };
 
-export type RefreshAccessTokenError = RefreshAccessTokenErrors[keyof RefreshAccessTokenErrors];
+export type RefreshTokensError = RefreshTokensErrors[keyof RefreshTokensErrors];
 
-export type RefreshAccessTokenResponses = {
+export type RefreshTokensResponses = {
     /**
      * Successful Response
      */
-    200: AccessToken;
+    200: TokenPair;
 };
 
-export type RefreshAccessTokenResponse = RefreshAccessTokenResponses[keyof RefreshAccessTokenResponses];
+export type RefreshTokensResponse = RefreshTokensResponses[keyof RefreshTokensResponses];
 
 export type GetCurrentUserData = {
     body?: never;
@@ -2212,6 +2239,54 @@ export type ConfirmTotpEnrolmentResponses = {
 };
 
 export type ConfirmTotpEnrolmentResponse = ConfirmTotpEnrolmentResponses[keyof ConfirmTotpEnrolmentResponses];
+
+export type ListMySessionsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/me/sessions';
+};
+
+export type ListMySessionsResponses = {
+    /**
+     * Response Listmysessions
+     *
+     * Successful Response
+     */
+    200: Array<LoginSessionOut>;
+};
+
+export type ListMySessionsResponse = ListMySessionsResponses[keyof ListMySessionsResponses];
+
+export type EndMySessionData = {
+    body?: never;
+    path: {
+        /**
+         * Session Id
+         */
+        session_id: number;
+    };
+    query?: never;
+    url: '/api/me/sessions/{session_id}';
+};
+
+export type EndMySessionErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type EndMySessionError = EndMySessionErrors[keyof EndMySessionErrors];
+
+export type EndMySessionResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type EndMySessionResponse = EndMySessionResponses[keyof EndMySessionResponses];
 
 export type ListUsersData = {
     body?: never;

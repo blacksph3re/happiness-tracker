@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto'
 
 import { test as base, expect, request } from '@playwright/test'
 
-import { ADMIN, BACKEND_ENV, NOW, TEMPLATE, TODAY, baseUrlFor } from '../playwright.config.js'
+import { ADMIN, BACKEND_ENV, NOW, TEMPLATE, TIMEZONE, TODAY, baseUrlFor } from '../playwright.config.js'
 
 export { expect, NOW, TODAY }
 
@@ -70,11 +70,15 @@ export const test = base.extend({
     })
     expect(created.ok(), await created.text()).toBeTruthy()
 
+    // Two sign-ins, as two devices would have: `tokens` for the page, and one
+    // of its own for `api`. A test that signs the page out, or ends its session,
+    // still reads the server through `api` afterwards.
     const anonymous = await request.newContext({ baseURL })
     const tokens = await login(anonymous, username, password)
+    const own = await login(anonymous, username, password)
     await anonymous.dispose()
 
-    const api = await contextFor(baseURL, tokens.access_token)
+    const api = await contextFor(baseURL, own.access_token)
     await use({ ...(await created.json()), username, password, tokens, api })
     await api.dispose()
   },
@@ -696,6 +700,40 @@ export async function expireAccessToken(page) {
     (expired) => localStorage.setItem('ht.access', expired),
     `${head}.${payload}.${signature}`
   )
+}
+
+/** The session a token pair belongs to, read from its access token. */
+export function sidOf(tokens) {
+  return JSON.parse(Buffer.from(tokens.access_token.split('.')[1], 'base64url')).sid
+}
+
+/**
+ * Open another device of `account`, signed in under its own name.
+ *
+ * @param {import('@playwright/test').Browser} browser
+ * @param {string} baseURL
+ * @param {{username: string, password: string}} account
+ * @param {string} name What the device calls itself.
+ * @param {string} [path] Where it opens.
+ */
+export async function anotherDevice(browser, baseURL, account, name, path = '/') {
+  const context = await browser.newContext({ baseURL, timezoneId: TIMEZONE })
+  const reply = await context.request.post('/api/login', {
+    data: { username: account.username, password: account.password, device: name },
+  })
+  expect(reply.ok(), await reply.text()).toBeTruthy()
+  const tokens = await reply.json()
+  const page = await context.newPage()
+  // Any page of the app gives the origin to store the pair under; the sign-in
+  // form is the one that reads nothing.
+  await page.goto('/login')
+  await page.evaluate(([access, refresh]) => {
+    localStorage.setItem('ht.access', access)
+    localStorage.setItem('ht.refresh', refresh)
+  }, [tokens.access_token, tokens.refresh_token])
+  await page.goto(path)
+  await expect(page.locator('[data-sync]')).toBeVisible()
+  return { context, page, tokens, sid: sidOf(tokens) }
 }
 
 /**

@@ -590,9 +590,26 @@ test('signing out mid-import and agreeing to leave stops it there', async ({
   expect(asked).toEqual(['confirm'])
   release()
 
+  // The chunk in the air was sent under the session the sign-out ended, so the
+  // server refuses it and the device keeps it, as *Sign out anyway* said.
+  const whileOut = []
+  for (let sample = 0; sample < 6; sample += 1) {
+    await page.waitForTimeout(250)
+    whileOut.push((await sessionsOf(account, project)).length)
+  }
+  expect(Math.max(...whileOut)).toBe(0)
+
+  // Signing in again sends that chunk and nothing after it: the import stopped.
+  await page.getByLabel('Username').fill(account.username)
+  await page.getByLabel('Password').fill(account.password)
+  await page.getByRole('button', { name: 'Sign in' }).click()
   await expect.poll(async () => (await sessionsOf(account, project)).length).toBe(100)
-  await page.waitForTimeout(1500)
-  expect(await sessionsOf(account, project)).toHaveLength(100)
+  const after = []
+  for (let sample = 0; sample < 6; sample += 1) {
+    await page.waitForTimeout(250)
+    after.push((await sessionsOf(account, project)).length)
+  }
+  expect(Math.max(...after)).toBe(100)
 })
 
 test('closing the tab mid-import is left to the browser to ask about', async ({

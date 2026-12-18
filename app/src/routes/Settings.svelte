@@ -2,7 +2,8 @@
   import Frame from '../lib/Frame.svelte'
   import AdminOffline, { OFFLINE_HINT } from '../lib/AdminOffline.svelte'
   import { attempt, clearTokens, unwrap } from '../lib/api.js'
-  import { formatBytes, formatUptime } from '../lib/format.js'
+  import { currentDay, momentLabel } from '../lib/day.js'
+  import { formatBytes, formatSpan, formatUptime } from '../lib/format.js'
   import {
     beginTotpEnrolment,
     changeMyPassword,
@@ -24,9 +25,12 @@
   } from '../lib/push.js'
   import {
     catalogues as catalogueStore,
+    endLoginSession,
     ensureCatalogues,
+    ensureLoginSessions,
     ensureMe,
     ensurePreferences,
+    loginSessions,
     me as meStore,
     persistPreferences,
     preferenceSection,
@@ -287,8 +291,8 @@
   /**
    * Turn the second factor off, which signs this session out with it.
    *
-   * The server bumps the token version, so the credentials in hand stop working
-   * the moment this returns. Navigating to the login form is not a courtesy —
+   * The server ends every sign-in, this one included, so the credentials in
+   * hand stop working the moment this returns. Navigating to the login form is not a courtesy —
    * every request after this point would 401, and a page that stayed put would
    * simply appear to break.
    */
@@ -341,7 +345,51 @@
       pushToast('Password changed', 'ok')
     } catch (error) {
       pushToast(error.message)
+      return
     }
+    // Every other device was signed out with it.
+    ensureLoginSessions({ force: true })
+  }
+
+  // Read on every visit while the store paints what the last one found: a
+  // device signed in since then is news, and the list is in no change digest.
+  // Again when the connection comes back, as a read made offline left nothing.
+  resource(() => offline, () => ensureLoginSessions({ force: true }), { name: 'sign-ins' })
+
+  const devices = $derived($loginSessions)
+
+  /** Which device's Sign out has asked its question, by session id. */
+  let ending = $state(null)
+
+  /** A device's name as it gave it, or what to call one that gave none. */
+  const deviceName = (device) => device.label ?? 'Unknown device'
+
+  /**
+   * When a device signed in and when it was last seen, as phrases that each
+   * keep to one line.
+   *
+   * Last seen is its last refresh, so it is right to the hour an access token
+   * lasts. This device is being seen now, which says nothing.
+   *
+   * @param {import('../lib/generated/types.gen').LoginSessionOut} device
+   * @returns {Array<string>}
+   */
+  function seenParts(device) {
+    const signedIn = `Signed in ${momentLabel(device.created_at, $currentDay)}`
+    if (device.current) return [signedIn]
+    return [signedIn, `last seen ${momentLabel(device.refreshed_at, $currentDay, { clock: true })}`]
+  }
+
+  /** @param {import('../lib/generated/types.gen').LoginSessionOut} device */
+  async function endDevice(device) {
+    try {
+      await endLoginSession(device.id)
+    } catch (failure) {
+      pushToast(failure.message)
+      return
+    }
+    ending = null
+    pushToast(`Signed out ${deviceName(device)}`, 'ok')
   }
 </script>
 
@@ -820,6 +868,77 @@
       Change password
     </button>
   </form>
+
+  <div class="mt-6 rounded-xl border border-white/10 bg-ink-soft p-6" data-signins>
+    <h2 class="font-semibold">Signed-in devices</h2>
+    {#if me}
+      <p class="mt-1 text-sm text-haze">
+        {`Unused for ${formatSpan(me.session_idle_seconds)}, a device is signed out; in use, after ${formatSpan(me.session_lifetime_seconds)}.`}
+      </p>
+    {/if}
+
+    {#if devices === null}
+      <!-- Unread is not empty: the list is not drawn until it has been read. -->
+      <p class="mt-3 text-sm text-haze" data-signins-unread>
+        {offline ? OFFLINE_HINT : 'Loading…'}
+      </p>
+    {:else}
+      <ul class="mt-3 divide-y divide-white/10">
+        {#each devices as device (device.id)}
+          <li class="py-3" data-signin={device.id} data-signin-current={device.current || undefined}>
+            <div class="flex items-center gap-3">
+              <div class="min-w-0 flex-1">
+                <p class="[overflow-wrap:anywhere]" data-signin-label>{deviceName(device)}</p>
+                <!-- Each phrase whole, so a narrow row breaks at the dot. -->
+                <p class="mt-0.5 text-sm text-haze" data-signin-seen>
+                  {#each seenParts(device) as part, at (at)}{#if at}{' · '}{/if}<span
+                      class="whitespace-nowrap">{part}</span>{/each}
+                </p>
+              </div>
+              {#if device.current}
+                <span class="meta whitespace-nowrap text-paper" data-signin-this>This device</span>
+              {:else}
+                <button
+                  data-signin-end={device.id}
+                  class="btn-danger meta whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-40
+                         {ending === device.id ? 'border-ember' : ''}"
+                  aria-expanded={ending === device.id}
+                  aria-label={`Sign out “${deviceName(device)}”`}
+                  title={hint}
+                  onclick={() => (ending = ending === device.id ? null : device.id)}
+                >
+                  Sign out
+                </button>
+              {/if}
+            </div>
+
+            {#if ending === device.id}
+              <!-- Under the row it asks about, as a list's Delete does: one
+                   line of question, and nothing that was on screen moves. -->
+              <div class="mt-3 flex flex-wrap items-center justify-end gap-2">
+                <span class="flex-1 basis-full text-sm text-haze sm:basis-auto"
+                      data-signin-ask={device.id}>
+                  {`Sign out ${deviceName(device)}? It will need the password to sign in again.`}
+                </span>
+                <span class="flex items-center gap-2">
+                  <button
+                    data-signin-end-confirm={device.id}
+                    class="btn-danger meta border-alarm text-paper transition hover:bg-alarm/10"
+                    onclick={() => endDevice(device)}
+                  >
+                    Sign out
+                  </button>
+                  <button class="btn-outline meta" onclick={() => (ending = null)}>
+                    Cancel
+                  </button>
+                </span>
+              </div>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </div>
   </fieldset>
 
   <!-- Outside the fieldset: the appearance is kept on this device, so it needs

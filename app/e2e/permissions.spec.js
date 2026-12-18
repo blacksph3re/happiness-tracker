@@ -49,17 +49,17 @@ test('one account cannot reach another account questions', async ({
 
 test('signing out clears the app and returns to the form', async ({ page }) => {
   await page.goto('/answer')
-  await page.getByRole('button', { name: 'Sign out' }).click()
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click()
 
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
   // No app chrome may survive the sign-out.
   await expect(page.getByRole('link', { name: 'Patterns' })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Sign out' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toHaveCount(0)
 })
 
 test('signing in through the form reaches the chooser', async ({ page, account }) => {
   await page.goto('/answer')
-  await page.getByRole('button', { name: 'Sign out' }).click()
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click()
 
   await page.getByLabel('Username').fill(account.username)
   await page.getByLabel('Password').fill(account.password)
@@ -241,7 +241,7 @@ test.describe('signing in from an address', () => {
       await page.getByLabel('Password').fill(account.password)
       await page.getByRole('button', { name: 'Sign in' }).click()
 
-      await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible()
       await expect(page).toHaveURL(lands)
     })
   }

@@ -324,14 +324,17 @@ def test_changing_a_password_invalidates_outstanding_tokens(client, admin_header
     )
     assert changed.status_code == 204
 
-    # Both halves of the old session are dead, on this device and any other.
-    assert client.get("/api/me", headers=admin_headers).status_code == 401
+    # Both halves of the other device's session are dead.
+    other = {"Authorization": f"Bearer {tokens['access_token']}"}
+    assert client.get("/api/me", headers=other).status_code == 401
     assert (
         client.post(
             "/api/refresh", json={"refresh_token": tokens["refresh_token"]}
         ).status_code
         == 401
     )
+    # The device that made the change stays signed in.
+    assert client.get("/api/me", headers=admin_headers).status_code == 200
 
     # A fresh login works and its token is accepted.
     fresh = client.post(
@@ -364,24 +367,6 @@ def test_an_admin_reset_ends_the_other_account_s_sessions(client, admin_headers)
     )
     assert reset.status_code == 204
     assert client.get("/api/me", headers=headers).status_code == 401
-
-
-def test_a_forged_token_version_is_rejected(client):
-    """The version is signed, so it cannot simply be edited by the holder."""
-    import jwt as pyjwt
-
-    from config import get_settings
-
-    settings = get_settings()
-    forged = pyjwt.encode(
-        {"sub": "1", "typ": "access", "ver": 99, "exp": 9999999999},
-        settings.signing_key,
-        algorithm="HS256",
-    )
-    assert (
-        client.get("/api/me", headers={"Authorization": f"Bearer {forged}"}).status_code
-        == 401
-    )
 
 
 def test_oversized_preferences_are_refused(client, admin_headers):

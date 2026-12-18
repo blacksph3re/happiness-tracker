@@ -1,4 +1,4 @@
-import { expect, login, makeProject, test } from './fixtures.js'
+import { anotherDevice, expect, expireAccessToken, login, makeProject, test } from './fixtures.js'
 
 /**
  * Coming back after the session ended while the device was away.
@@ -8,6 +8,22 @@ import { expect, login, makeProject, test } from './fixtures.js'
  * that signing in works offline, which it cannot, because authentication needs
  * a server.
  */
+
+/**
+ * Lose the connection once the page has nothing in the air.
+ *
+ * A read sent before the switch can still land after it, and a read that lands
+ * tells the app the server answered: the connection reads as online again, so
+ * the `online` event later finds nothing to wake, and the queue it was meant to
+ * send waits for the next gesture.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').BrowserContext} context
+ */
+async function goOffline(page, context) {
+  await page.waitForLoadState('networkidle')
+  await context.setOffline(true)
+}
 
 /**
  * End the device's session for real, the way three weeks away would.
@@ -29,7 +45,7 @@ test('a queue is never signed out from under', async ({ page, account, admin, co
   await page.goto('/time')
   await expect(page.locator(`[data-project="${project.id}"]`)).toBeVisible()
 
-  await context.setOffline(true)
+  await goOffline(page, context)
   await page.getByRole('button', { name: `Start ${project.name}`, exact: true }).click()
   await expect(page.locator('[data-sync]')).toHaveAttribute('data-pending', '1')
 
@@ -63,7 +79,7 @@ test('signing in again sends what the device was holding', async ({
   await page.goto('/time')
   await expect(page.locator(`[data-project="${project.id}"]`)).toBeVisible()
 
-  await context.setOffline(true)
+  await goOffline(page, context)
   await page.getByRole('button', { name: `Start ${project.name}`, exact: true }).click()
   await expect(page.locator('[data-sync]')).toHaveAttribute('data-pending', '1')
 
@@ -109,7 +125,7 @@ test('a merely expired access token refreshes silently, never reads as refused',
 
   // Queued offline, so nothing has yet asked the server anything with the
   // token this is about to corrupt.
-  await context.setOffline(true)
+  await goOffline(page, context)
   await page.getByRole('button', { name: `Start ${project.name}`, exact: true }).click()
   await expect(page.locator('[data-sync]')).toHaveAttribute('data-pending', '1')
 
@@ -146,6 +162,76 @@ test('a merely expired access token refreshes silently, never reads as refused',
   expect(refreshed).not.toBe(`${header}.${payload}.tampered`)
 })
 
+test('a refresh that gets no answer leaves the device signed in', async ({
+  browser,
+  baseURL,
+  account,
+}) => {
+  // Its own device: the page fixture would put an unexpired token back on reload.
+  const laptop = await anotherDevice(browser, baseURL, account, 'Chrome on Mac')
+  const before = await laptop.page.evaluate(() => localStorage.getItem('ht.refresh'))
+
+  // Cut off on the way, as a reload mid-request or a lost signal does. Only an
+  // answer saying no is a refusal; this was read as one, and the tokens every
+  // tab shares were cleared. Cut before the token expires, and with nothing in
+  // the air: a read landing in between would refresh for real and leave the
+  // reload nothing to renew.
+  await laptop.page.waitForLoadState('networkidle')
+  await laptop.context.route('**/api/refresh', (route) => route.abort('internetdisconnected'))
+  await expireAccessToken(laptop.page)
+  const cut = laptop.page.waitForEvent('requestfailed', (request) =>
+    request.url().endsWith('/api/refresh')
+  )
+  await laptop.page.reload()
+  await cut
+  await expect(laptop.page.locator('[data-sync]')).toHaveAttribute('data-sync', 'offline')
+  const kept = []
+  for (let sample = 0; sample < 5; sample += 1) {
+    await laptop.page.waitForTimeout(100)
+    kept.push(await laptop.page.evaluate(() => localStorage.getItem('ht.refresh')))
+  }
+  expect(kept).toEqual(Array(5).fill(before))
+  await expect(laptop.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+
+  // Answered at last, it renews and carries on: the cloud asks past the floor.
+  await laptop.context.unroute('**/api/refresh')
+  await laptop.page.locator('[data-sync] button').click()
+  await expect(laptop.page.locator('[data-sync]')).toHaveAttribute('data-sync', 'synced')
+  await expect
+    .poll(() => laptop.page.evaluate(() => localStorage.getItem('ht.refresh')))
+    .not.toBe(before)
+
+  await laptop.context.close()
+})
+
+test('a write whose refresh gets no answer stays queued, and is not called refused', async ({
+  browser,
+  baseURL,
+  account,
+}) => {
+  const project = await makeProject(account, 'The rewrite')
+  const laptop = await anotherDevice(browser, baseURL, account, 'Chrome on Mac', '/time')
+  const start = laptop.page.getByRole('button', { name: `Start ${project.name}`, exact: true })
+  await expect(start).toBeVisible()
+  await laptop.page.waitForLoadState('networkidle')
+  await laptop.context.route('**/api/refresh', (route) => route.abort('internetdisconnected'))
+  await expireAccessToken(laptop.page)
+
+  await start.click()
+
+  // Offline, which is the truth, and not blocked, which would ask for a
+  // password the device does not need.
+  await expect(laptop.page.locator('[data-sync]')).toHaveAttribute('data-sync', 'offline')
+  await expect(laptop.page.locator('[data-sync]')).toHaveAttribute('data-pending', '1')
+
+  await laptop.context.unroute('**/api/refresh')
+  await laptop.page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(laptop.page.locator('[data-sync]')).toHaveAttribute('data-sync', 'synced')
+  await expect(laptop.page.locator('[data-sync]')).toHaveAttribute('data-pending', '0')
+
+  await laptop.context.close()
+})
+
 test('the blocked badge offers a way back in, not just a sentence about one', async ({
   page,
   account,
@@ -156,7 +242,7 @@ test('the blocked badge offers a way back in, not just a sentence about one', as
   await page.goto('/time')
   await expect(page.locator(`[data-project="${project.id}"]`)).toBeVisible()
 
-  await context.setOffline(true)
+  await goOffline(page, context)
   await page.getByRole('button', { name: `Start ${project.name}`, exact: true }).click()
   await expect(page.locator('[data-sync]')).toHaveAttribute('data-pending', '1')
 
@@ -190,7 +276,7 @@ test('blocked stops asking, rather than retrying a refresh token that cannot com
   await page.goto('/time')
   await expect(page.locator(`[data-project="${project.id}"]`)).toBeVisible()
 
-  await context.setOffline(true)
+  await goOffline(page, context)
   await page.getByRole('button', { name: `Start ${project.name}`, exact: true }).click()
   await expect(page.locator('[data-sync]')).toHaveAttribute('data-pending', '1')
 
@@ -233,7 +319,7 @@ test.describe('signing out with writes waiting', () => {
     expect(await (await account.api.get('/api/time/entries')).json()).toHaveLength(0)
 
     refusing = false
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
     await expect(page.locator('[data-signout-ask]')).toHaveCount(0)
     expect(await (await account.api.get('/api/time/entries')).json()).toHaveLength(1)
@@ -255,7 +341,7 @@ test.describe('signing out with writes waiting', () => {
 
     await page.goto('/time')
     await expect(page.locator(`[data-project="${second.id}"]`)).toBeVisible()
-    await context.setOffline(true)
+    await goOffline(page, context)
     await page.getByRole('button', { name: `Start ${first.name}`, exact: true }).click()
     await page.getByRole('button', { name: `Start ${second.name}`, exact: true }).click()
     await expect(page.locator('[data-sync]')).toHaveAttribute('data-pending', '2')

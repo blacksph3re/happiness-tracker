@@ -144,7 +144,7 @@ test('signing out gives up the subscription', async ({ page, account }) => {
   // A subscription outlives a token, so signing out has to say so explicitly —
   // otherwise the browser goes on being pushed to by an account nobody is
   // signed in to.
-  await page.getByRole('button', { name: 'Sign out' }).first().click()
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click()
   await expect(page).toHaveURL(/\/login$/)
 
   expect(await (await account.api.get('/api/push/subscriptions')).json()).toEqual([])

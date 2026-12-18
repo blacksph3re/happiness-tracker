@@ -124,10 +124,11 @@ views {
       drawn here — this is what the app asserts on its own.
 
       What holds it up: passwords are argon2 hashes; both tokens are HS256 over
-      JWT_SECRET, which has no default and crashes the server when missing; the
-      user row is re-read on every request, so deleting an account or changing a
-      password takes effect at once; and every query is filtered by user_id, so
-      a valid token still reaches only its own rows.
+      JWT_SECRET, which has no default and crashes the server when missing; each
+      token names its sign-in, whose row is re-read on every request, so signing
+      a device out, changing a password or deleting an account takes effect at
+      once; and every query is filtered by user_id, so a valid token still
+      reaches only its own rows.
     '
 
     owner -> tracker.spa.spaShared.routerLib 'email and password'
@@ -135,8 +136,8 @@ views {
     tracker.api.apiShared.authRouter -> tracker.api.apiShared.orm 'SELECT user by email'
     tracker.api.apiShared.authRouter -> tracker.api.apiShared.securityLib 'verify_password — argon2'
     tracker.api.apiShared.securityLib -> tracker.api.apiShared.authRouter 'ok, or 401 with the same message either way'
-    tracker.api.apiShared.authRouter -> tracker.api.apiShared.securityLib 'issue_tokens(user.id, token_version)'
-    tracker.api.apiShared.securityLib -> tracker.api.apiShared.authRouter 'short-lived access + long-lived refresh, HS256 over JWT_SECRET'
+    tracker.api.apiShared.authRouter -> tracker.api.apiShared.securityLib 'start_session — a login_sessions row named by the device'
+    tracker.api.apiShared.securityLib -> tracker.api.apiShared.authRouter 'short-lived access + rotating refresh, both naming the session, HS256 over JWT_SECRET'
     tracker.api.apiShared.authRouter -> tracker.spa.spaShared.apiClient '200 TokenPair'
     tracker.spa.spaShared.apiClient -> tracker.spa.spaShared.routerLib 'storeTokens → localStorage; signedIn = true'
     tracker.spa.spaShared.routerLib -> owner 'the landing page — the only bridge between the halves'
@@ -145,14 +146,14 @@ views {
     tracker.spa.spaShared.sdk -> tracker.spa.spaShared.apiClient 'auth: () => accessToken()'
     tracker.spa.spaShared.apiClient -> tracker.api.apiShared.guard 'Authorization: Bearer …'
     tracker.api.apiShared.guard -> tracker.api.apiShared.securityLib 'decode_token(token, "access")'
-    tracker.api.apiShared.guard -> tracker.api.apiShared.orm 'db.get(User, sub) — re-read every request'
-    tracker.api.apiShared.guard -> tracker.api.apiShared.guard 'claims.ver == user.token_version, else 401'
+    tracker.api.apiShared.guard -> tracker.api.apiShared.orm 'db.get(LoginSession, sid) — re-read every request'
+    tracker.api.apiShared.guard -> tracker.api.apiShared.guard 'of this account, used within 14 days, signed in under a year ago, else 401'
     tracker.api.apiShared.guard -> tracker.api.apiTime.timeRouter 'CurrentUser — and AdminUser or EditorUser where the route says so'
     tracker.api.apiTime.timeRouter -> tracker.api.apiShared.orm 'every query filtered by user_id'
 
     tracker.api.apiShared.guard -> tracker.spa.spaShared.apiClient '401: the access token expired'
     tracker.spa.spaShared.apiClient -> tracker.api.apiShared.authRouter 'POST /api/auth/refresh — once, however many calls raced'
-    tracker.api.apiShared.authRouter -> tracker.spa.spaShared.apiClient 'a fresh pair, or 401 if the refresh token is spent too'
+    tracker.api.apiShared.authRouter -> tracker.spa.spaShared.apiClient 'a fresh pair replacing the one sent, or 401 — and a replaced token presented after its minute ends the session'
     tracker.spa.spaShared.apiClient -> tracker.spa.spaShared.routerLib 'retry once; on a second 401 clear the tokens and replace the page with /login'
   }
 }

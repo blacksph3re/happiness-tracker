@@ -11,9 +11,11 @@ import jwt
 import pyotp
 from cryptography.fernet import Fernet, InvalidToken
 from passlib.context import CryptContext
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
 
 from config import get_settings
-from models import User
+from models import LoginSession, User
 
 TokenType = Literal["access", "refresh", "totp"]
 """What a token may be spent on, carried as its ``typ`` claim.
@@ -52,6 +54,17 @@ turns ordinary clock drift into a locked account."""
 
 TOTP_ISSUER = "Daily Tracker"
 """Name shown beside the account in an authenticator app."""
+
+REFRESH_GRACE = timedelta(minutes=1)
+"""How long after a rotation the refresh token it replaced is still answered.
+
+Two tabs share one browser's storage and can refresh at the same moment with
+the same token; the second asks for what the first was just given. A minute
+covers that. Later than that, a token from before the rotation can only be a
+copy in use somewhere else, and it ends the session — which a window with no
+end would never do, since a copy refreshing just after the owner would get the
+current generation each time and stay one step behind for ever.
+"""
 
 _pwd_context = CryptContext(schemes=["argon2"], deprecated="auto")
 
@@ -151,23 +164,38 @@ def verify_password(password: str, password_hash: str | None) -> bool:
         return False
 
 
-def create_token(
-    subject: int, token_type: TokenType, ttl: timedelta, token_version: int = 0
+def utcnow() -> datetime:
+    """Return the current instant as naive UTC, the way the database stores it.
+
+    Returns
+    -------
+    datetime.datetime
+        Now, in UTC, without a timezone.
+    """
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _mint(
+    subject: int,
+    token_type: TokenType,
+    issued: datetime,
+    expires: datetime,
+    **extra: int,
 ) -> str:
-    """Mint a signed JSON Web Token for a user.
+    """Sign a token from naive-UTC instants.
 
     Parameters
     ----------
     subject : int
         Identifier of the user the token authenticates.
     token_type : TokenType
-        Either `ACCESS_TOKEN_TYPE` or `REFRESH_TOKEN_TYPE`, written to the
-        ``typ`` claim so the two can never substitute for one another.
-    ttl : datetime.timedelta
-        How long the token stays valid.
-    token_version : int, optional
-        The account's current token version, by default 0. A token whose
-        version no longer matches the account is rejected.
+        Written to the ``typ`` claim, so no type can stand in for another.
+    issued : datetime.datetime
+        When it is issued, naive UTC.
+    expires : datetime.datetime
+        When it stops being accepted, naive UTC.
+    **extra : int
+        Further claims: ``sid`` and ``gen``.
 
     Returns
     -------
@@ -175,15 +203,35 @@ def create_token(
         The encoded token.
     """
     settings = get_settings()
-    now = datetime.now(UTC)
     payload = {
         "sub": str(subject),
         "typ": token_type,
-        "ver": token_version,
-        "iat": int(now.timestamp()),
-        "exp": int((now + ttl).timestamp()),
+        "iat": int(issued.replace(tzinfo=UTC).timestamp()),
+        "exp": int(expires.replace(tzinfo=UTC).timestamp()),
+        **extra,
     }
     return jwt.encode(payload, settings.signing_key, algorithm=settings.jwt_algorithm)
+
+
+def create_token(subject: int, token_type: TokenType, ttl: timedelta) -> str:
+    """Mint a token that names no sign-in: the challenge of a two-step login.
+
+    Parameters
+    ----------
+    subject : int
+        Identifier of the user the token authenticates.
+    token_type : TokenType
+        Written to the ``typ`` claim.
+    ttl : datetime.timedelta
+        How long the token stays valid.
+
+    Returns
+    -------
+    str
+        The encoded token.
+    """
+    now = utcnow()
+    return _mint(subject, token_type, now, now + ttl)
 
 
 def decode_token(token: str, expected_type: TokenType) -> dict[str, Any]:
@@ -221,33 +269,242 @@ def decode_token(token: str, expected_type: TokenType) -> dict[str, Any]:
     return claims
 
 
-def issue_tokens(user_id: int, token_version: int = 0) -> dict[str, Any]:
-    """Create the access and refresh token pair handed out at login.
+def session_ends(session: LoginSession) -> datetime:
+    """Return when a sign-in ends unless it is refreshed first.
+
+    Derived on read, never stored, so a changed setting applies to every
+    session at once: unused for `refresh_ttl`, or `session_max` after signing
+    in, whichever comes first.
 
     Parameters
     ----------
-    user_id : int
-        Identifier of the authenticated user.
-    token_version : int, optional
-        The account's current token version, by default 0.
+    session : models.LoginSession
+        The sign-in.
+
+    Returns
+    -------
+    datetime.datetime
+        The end, naive UTC.
+    """
+    settings = get_settings()
+    return min(
+        session.refreshed_at + settings.refresh_ttl,
+        session.created_at + settings.session_max,
+    )
+
+
+def _issue(session: LoginSession, now: datetime) -> dict[str, Any]:
+    """Mint the token pair for a sign-in's current generation.
+
+    The refresh token ends with the session. The access token keeps its hour:
+    every request reads the session row, so it is refused once the session
+    ends either way.
+
+    Parameters
+    ----------
+    session : models.LoginSession
+        The sign-in, flushed so that it has an id.
+    now : datetime.datetime
+        The moment of issue, naive UTC.
 
     Returns
     -------
     dict
-        A payload with ``access_token``, ``refresh_token``, ``token_type`` and
-        ``expires_in`` (seconds until the access token expires).
+        ``access_token``, ``refresh_token``, ``token_type`` and ``expires_in``.
     """
-    settings = get_settings()
+    access_ends = now + get_settings().access_ttl
     return {
-        "access_token": create_token(
-            user_id, ACCESS_TOKEN_TYPE, settings.access_ttl, token_version
+        "access_token": _mint(
+            session.user_id, ACCESS_TOKEN_TYPE, now, access_ends, sid=session.id
         ),
-        "refresh_token": create_token(
-            user_id, REFRESH_TOKEN_TYPE, settings.refresh_ttl, token_version
+        "refresh_token": _mint(
+            session.user_id,
+            REFRESH_TOKEN_TYPE,
+            now,
+            session_ends(session),
+            sid=session.id,
+            gen=session.generation,
         ),
         "token_type": "bearer",
-        "expires_in": int(settings.access_ttl.total_seconds()),
+        "expires_in": int((access_ends - now).total_seconds()),
     }
+
+
+def start_session(db: Session, user: User, label: str | None) -> dict[str, Any]:
+    """Record a sign-in and mint its first token pair.
+
+    The account's expired sign-ins are deleted on the way: they are invisible
+    everywhere already, and this is a write the account is making anyway.
+
+    Parameters
+    ----------
+    db : sqlalchemy.orm.Session
+        Active database session. Not committed here.
+    user : models.User
+        The account signing in.
+    label : str or None
+        What the device calls itself.
+
+    Returns
+    -------
+    dict
+        ``access_token``, ``refresh_token``, ``token_type`` and ``expires_in``.
+    """
+    settings = get_settings()
+    now = utcnow()
+    db.execute(
+        delete(LoginSession).where(
+            LoginSession.user_id == user.id,
+            (LoginSession.refreshed_at <= now - settings.refresh_ttl)
+            | (LoginSession.created_at <= now - settings.session_max),
+        )
+    )
+    session = LoginSession(
+        user_id=user.id, label=label, created_at=now, refreshed_at=now, generation=0
+    )
+    db.add(session)
+    db.flush()
+    return _issue(session, now)
+
+
+def _live(db: Session, sid: object, subject: str, now: datetime) -> LoginSession | None:
+    """Return the sign-in a token names, if it is the subject's and still live.
+
+    Parameters
+    ----------
+    db : sqlalchemy.orm.Session
+        Active database session.
+    sid : object
+        The token's ``sid`` claim, whatever it holds.
+    subject : str
+        The token's ``sub`` claim.
+    now : datetime.datetime
+        The moment of the check, naive UTC.
+
+    Returns
+    -------
+    models.LoginSession or None
+        The session, or None when the token names none, another account's, or
+        one that has ended.
+    """
+    if not isinstance(sid, int):
+        return None
+    session = db.get(LoginSession, sid)
+    if session is None or str(session.user_id) != subject:
+        return None
+    if now >= session_ends(session):
+        return None
+    return session
+
+
+def authenticate(db: Session, token: str) -> LoginSession | None:
+    """Resolve a bearer token to the live sign-in it belongs to.
+
+    Parameters
+    ----------
+    db : sqlalchemy.orm.Session
+        Active database session.
+    token : str
+        The access token presented.
+
+    Returns
+    -------
+    models.LoginSession or None
+        The session, or None when the token is invalid, names no live sign-in,
+        or predates sign-ins being recorded.
+    """
+    try:
+        claims = decode_token(token, ACCESS_TOKEN_TYPE)
+    except TokenError:
+        return None
+    return _live(db, claims.get("sid"), claims["sub"], utcnow())
+
+
+def refresh_session(db: Session, token: str) -> dict[str, Any] | None:
+    """Rotate a sign-in's refresh token, or end the sign-in if it was copied.
+
+    The current generation rotates: the session moves on to the next one and
+    its idle clock restarts. The generation before it is answered again within
+    `REFRESH_GRACE` of the rotation, with a pair for the current generation and
+    nothing changed. Anything older is a copy in use, and the session is
+    deleted, so that whoever holds any of its tokens is signed out.
+
+    Parameters
+    ----------
+    db : sqlalchemy.orm.Session
+        Active database session. Not committed here — including the deletion,
+        which the caller has to commit even though it answers 401.
+    token : str
+        The refresh token presented.
+
+    Returns
+    -------
+    dict or None
+        The new pair, or None when the token is refused.
+    """
+    try:
+        claims = decode_token(token, REFRESH_TOKEN_TYPE)
+    except TokenError:
+        return None
+    now = utcnow()
+    session = _live(db, claims.get("sid"), claims["sub"], now)
+    if session is None:
+        return None
+    generation = claims.get("gen")
+    if generation == session.generation:
+        session.generation += 1
+        session.refreshed_at = now
+    elif not (
+        generation == session.generation - 1
+        and now - session.refreshed_at <= REFRESH_GRACE
+    ):
+        db.delete(session)
+        return None
+    return _issue(session, now)
+
+
+def live_sessions(db: Session, user_id: int) -> list[LoginSession]:
+    """Return an account's sign-ins that have not ended, latest refresh first.
+
+    Parameters
+    ----------
+    db : sqlalchemy.orm.Session
+        Active database session.
+    user_id : int
+        The account.
+
+    Returns
+    -------
+    list of models.LoginSession
+        The live sessions.
+    """
+    now = utcnow()
+    rows = db.execute(
+        select(LoginSession)
+        .where(LoginSession.user_id == user_id)
+        .order_by(LoginSession.refreshed_at.desc(), LoginSession.id.desc())
+    ).scalars()
+    return [row for row in rows if now < session_ends(row)]
+
+
+def end_sessions(db: Session, user_id: int, keep: int | None = None) -> None:
+    """Sign an account out everywhere, or everywhere but one device.
+
+    Their push subscriptions go with them, by the foreign key.
+
+    Parameters
+    ----------
+    db : sqlalchemy.orm.Session
+        Active database session. Not committed here.
+    user_id : int
+        The account.
+    keep : int or None, optional
+        A session to leave alone: the one that asked, by default none.
+    """
+    statement = delete(LoginSession).where(LoginSession.user_id == user_id)
+    if keep is not None:
+        statement = statement.where(LoginSession.id != keep)
+    db.execute(statement)
 
 
 class LoginThrottle:
@@ -479,24 +736,26 @@ def verify_totp(secret: str, code: str, last_step: int | None) -> int | None:
     return None
 
 
-def clear_totp(user: User) -> None:
+def clear_totp(db: Session, user: User) -> None:
     """Strip a second factor from an account and sign its sessions out.
 
     Every field goes, not only the confirmation: leaving the secret behind
     would let a later `confirm` turn the same one back on without the person
     who owns the account ever scanning it again.
 
-    The token version is bumped with it, on the theory that the reason a second
-    factor is coming off might be that something is wrong. It also means an
-    administrator quietly stripping somebody's second factor reaches them as an
-    unexpected logout rather than as nothing at all.
+    Every sign-in ends with it, the one that asked included, on the theory that
+    the reason a second factor is coming off might be that something is wrong.
+    It also means an administrator quietly stripping somebody's second factor
+    reaches them as an unexpected logout rather than as nothing at all.
 
     Parameters
     ----------
+    db : sqlalchemy.orm.Session
+        Active database session. Not committed here.
     user : models.User
-        The account to clear. Not committed here.
+        The account to clear.
     """
     user.totp_secret = None
     user.totp_confirmed_at = None
     user.totp_last_step = None
-    user.token_version += 1
+    end_sessions(db, user.id)

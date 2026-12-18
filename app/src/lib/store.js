@@ -47,12 +47,14 @@ import {
 import {
   addTodoListMember,
   budgetRecords as readBudgetRecords,
+  endMySession,
   getCatalogue,
   getCurrentUser,
   getMyPreferences,
   listAnswers,
   listCatalogues,
   getTagRule,
+  listMySessions,
   listProjects,
   listStatsVariables,
   listTags,
@@ -147,6 +149,20 @@ export const todos = writable([])
 
 /** The account's lists, in column order, the inbox and archive among them. */
 export const todoLists = writable(null)
+
+/**
+ * The account's signed-in devices, this one first, or null until read.
+ *
+ * Online-only, as the card showing it is: not in the snapshot and not in the
+ * change digest, and read again whenever Settings opens.
+ */
+export const loginSessions = writable(null)
+
+/**
+ * Sessions this tab has ended, kept off a list that a read in flight brings
+ * back. Ids are never reused, so the set never hides a later sign-in.
+ */
+let endedSessions = new Set()
 
 /**
  * The account's inbox, or null before the lists have been read.
@@ -1704,6 +1720,8 @@ export function resetStore() {
   pomodoros.set([])
   todos.set([])
   todoLists.set(null)
+  loginSessions.set(null)
+  endedSessions = new Set()
   archive.set([])
   archiveNext.set(null)
   archiveRead.set(false)
@@ -1996,6 +2014,39 @@ export async function ensureTodos({ force = false } = {}) {
     fetched.add('todos')
     return shown
   })
+}
+
+/** Load the account's signed-in devices, unless they are already known. */
+export async function ensureLoginSessions({ force = false } = {}) {
+  await ready()
+  if (!force && get(loginSessions) && fetched.has('login-sessions')) return get(loginSessions)
+  return once('login-sessions', async () => {
+    const loaded = await quietly(() => listMySessions())
+    if (!loaded) return get(loginSessions)
+    loginSessions.set(loaded.filter((one) => !endedSessions.has(one.id)))
+    fetched.add('login-sessions')
+    return get(loginSessions)
+  })
+}
+
+/**
+ * Sign another device out, and take its row off the list.
+ *
+ * A 404 counts as done: the session expired, or another device ended it first,
+ * and either way it is over, which is what was asked for.
+ *
+ * @param {number} id The session to end.
+ * @returns {Promise<void>}
+ * @throws {Error} When the server could not be asked or refused for another reason.
+ */
+export async function endLoginSession(id) {
+  try {
+    await unwrap(() => endMySession({ path: { session_id: id } }))
+  } catch (failure) {
+    if (failure.status !== 404) throw failure
+  }
+  endedSessions.add(id)
+  loginSessions.update((held) => held?.filter((one) => one.id !== id) ?? held)
 }
 
 /** Load the account's lists, unless they are already known. */

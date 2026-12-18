@@ -1,17 +1,17 @@
 import json
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Response, status
 from sqlalchemy import select
 
 from config import get_settings
-from deps import CurrentUser, DbSession
+from deps import CurrentSession, CurrentUser, DbSession
 from models import Catalogue, User
 from schemas import (
-    AccessToken,
     DefaultCatalogueChange,
     LoginRequest,
     LoginResult,
+    LoginSessionOut,
     MeOut,
     PasswordChange,
     Preferences,
@@ -24,8 +24,6 @@ from schemas import (
     Version,
 )
 from security import (
-    ACCESS_TOKEN_TYPE,
-    REFRESH_TOKEN_TYPE,
     TOTP_TOKEN_TTL,
     TOTP_TOKEN_TYPE,
     LoginLocked,
@@ -33,13 +31,16 @@ from security import (
     clear_totp,
     create_token,
     decode_token,
+    end_sessions,
     get_login_throttle,
     hash_password,
-    issue_tokens,
+    live_sessions,
     lockout_message,
     new_totp_secret,
     open_totp_secret,
+    refresh_session,
     seal_totp_secret,
+    start_session,
     totp_uri,
     verify_password,
     verify_totp,
@@ -146,13 +147,13 @@ def login(payload: LoginRequest, db: DbSession) -> LoginResult:
         # password a fresh allowance to guess codes with.
         return LoginResult(
             status="totp_required",
-            totp_token=create_token(
-                user.id, TOTP_TOKEN_TYPE, TOTP_TOKEN_TTL, user.token_version
-            ),
+            totp_token=create_token(user.id, TOTP_TOKEN_TYPE, TOTP_TOKEN_TTL),
         )
 
     throttle.clear(payload.username)
-    return LoginResult(status="complete", **issue_tokens(user.id, user.token_version))
+    tokens = start_session(db, user, payload.device)
+    db.commit()
+    return LoginResult(status="complete", **tokens)
 
 
 @router.post(
@@ -197,7 +198,7 @@ def login_totp(payload: TotpChallenge, db: DbSession) -> TokenPair:
         ) from None
 
     user = db.get(User, int(claims["sub"]))
-    if user is None or claims.get("ver", 0) != user.token_version:
+    if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials"
         )
@@ -228,62 +229,56 @@ def login_totp(payload: TotpChallenge, db: DbSession) -> TokenPair:
         )
 
     user.totp_last_step = step
+    tokens = start_session(db, user, payload.device)
     db.commit()
     throttle.clear(user.username)
-    return TokenPair(**issue_tokens(user.id, user.token_version))
+    return TokenPair(**tokens)
 
 
 @router.post(
     "/refresh",
-    response_model=AccessToken,
-    operation_id="refreshAccessToken",
-    summary="Renew an access token",
+    response_model=TokenPair,
+    operation_id="refreshTokens",
+    summary="Renew a sign-in",
     description=(
-        "Exchange a refresh token for a new access token. Access tokens are "
-        "rejected here, and refresh tokens are rejected as bearer credentials."
+        "Exchange a refresh token for a new pair: a new access token and the "
+        "refresh token that replaces the one presented. The one presented is "
+        "answered again for a minute, for two tabs refreshing at once; after "
+        "that, presenting it signs the device out everywhere it is held. Access "
+        "tokens are rejected here, and refresh tokens as bearer credentials."
     ),
     tags=["Auth"],
 )
-def refresh(payload: RefreshRequest, db: DbSession) -> AccessToken:
-    """Exchange a refresh token for a new access token.
+def refresh(payload: RefreshRequest, db: DbSession) -> TokenPair:
+    """Exchange a refresh token for a new pair.
 
     Parameters
     ----------
     payload : RefreshRequest
-        The refresh token issued at login.
+        The latest refresh token this device holds.
     db : sqlalchemy.orm.Session
         Active database session.
 
     Returns
     -------
-    AccessToken
-        A new bearer token and its lifetime.
+    TokenPair
+        A new access token and the refresh token replacing the one presented.
 
     Raises
     ------
     fastapi.HTTPException
-        With status 401 when the token is malformed, expired, an access token
-        rather than a refresh token, or belongs to a deleted user.
+        With status 401 when the token is malformed, expired, an access token,
+        names a sign-in that has ended, or is a replaced token presented after
+        its minute — in which case its sign-in is ended too.
     """
-    try:
-        claims = decode_token(payload.refresh_token, REFRESH_TOKEN_TYPE)
-    except TokenError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token"
-        ) from None
-    user = db.get(User, int(claims["sub"]))
-    if user is None or claims.get("ver", 0) != user.token_version:
+    tokens = refresh_session(db, payload.refresh_token)
+    # Committed either way: a refused token may have just ended its session.
+    db.commit()
+    if tokens is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token"
         )
-    settings = get_settings()
-    return AccessToken(
-        access_token=create_token(
-            user.id, ACCESS_TOKEN_TYPE, settings.access_ttl, user.token_version
-        ),
-        token_type="bearer",
-        expires_in=int(settings.access_ttl.total_seconds()),
-    )
+    return TokenPair(**tokens)
 
 
 @router.get(
@@ -319,6 +314,8 @@ def read_me(user: CurrentUser) -> MeOut:
         **UserOut.model_validate(user).model_dump(),
         password_min_length=get_settings().password_min_length,
         totp_enabled=user.totp_confirmed_at is not None,
+        session_idle_seconds=int(get_settings().refresh_ttl.total_seconds()),
+        session_lifetime_seconds=int(get_settings().session_max.total_seconds()),
     )
 
 
@@ -334,7 +331,7 @@ def read_me(user: CurrentUser) -> MeOut:
     tags=["Account"],
 )
 def change_own_password(
-    payload: PasswordChange, user: CurrentUser, db: DbSession
+    payload: PasswordChange, user: CurrentUser, session: CurrentSession, db: DbSession
 ) -> None:
     """Change the authenticated user's own password.
 
@@ -348,6 +345,8 @@ def change_own_password(
         The current and replacement passwords.
     user : User
         The authenticated user.
+    session : LoginSession
+        The sign-in asking, which stays signed in.
     db : sqlalchemy.orm.Session
         Active database session.
 
@@ -361,9 +360,9 @@ def change_own_password(
             status_code=status.HTTP_403_FORBIDDEN, detail="Current password is wrong"
         )
     user.password_hash = hash_password(payload.new_password)
-    # Everything issued under the old password stops working, including sessions
-    # on other devices - which is the point of changing a leaked password.
-    user.token_version += 1
+    # Every other device signs in again with the new one, which is the point of
+    # changing a leaked password. The one that changed it has just proved it.
+    end_sessions(db, user.id, keep=session.id)
     db.commit()
 
 
@@ -615,5 +614,94 @@ def disable_totp(payload: TotpCode, user: CurrentUser, db: DbSession) -> None:
             detail="That code is not right.",
         )
 
-    clear_totp(user)
+    clear_totp(db, user)
     db.commit()
+
+
+@router.get(
+    "/me/sessions",
+    response_model=list[LoginSessionOut],
+    operation_id="listMySessions",
+    summary="List my signed-in devices",
+    description=(
+        "Every device signed in to this account and not yet expired: the one "
+        "asking first, then by when each last renewed its tokens."
+    ),
+    tags=["Account"],
+)
+def list_my_sessions(
+    user: CurrentUser, session: CurrentSession, db: DbSession
+) -> list[LoginSessionOut]:
+    """List the account's live sign-ins, this device first.
+
+    Parameters
+    ----------
+    user : User
+        The authenticated user.
+    session : LoginSession
+        The sign-in asking, marked `current`.
+    db : sqlalchemy.orm.Session
+        Active database session.
+
+    Returns
+    -------
+    list of LoginSessionOut
+        The devices, this one first, then latest refresh first.
+    """
+    rows = live_sessions(db, user.id)
+    rows.sort(key=lambda row: row.id != session.id)
+    return [
+        LoginSessionOut(
+            id=row.id,
+            label=row.label,
+            created_at=row.created_at,
+            refreshed_at=row.refreshed_at,
+            current=row.id == session.id,
+        )
+        for row in rows
+    ]
+
+
+@router.delete(
+    "/me/sessions/{session_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    operation_id="endMySession",
+    summary="Sign a device out",
+    description=(
+        "End one of this account's sign-ins. The device is refused at its next "
+        "request, and its notifications stop. Ending the asker's own is how "
+        "signing out tells the server."
+    ),
+    tags=["Account"],
+)
+def end_my_session(session_id: int, user: CurrentUser, db: DbSession) -> Response:
+    """End one of the account's sign-ins.
+
+    Parameters
+    ----------
+    session_id : int
+        The sign-in to end.
+    user : User
+        The authenticated user.
+    db : sqlalchemy.orm.Session
+        Active database session.
+
+    Returns
+    -------
+    fastapi.Response
+        Empty, with status 204.
+
+    Raises
+    ------
+    fastapi.HTTPException
+        With status 404 when the session is unknown, has ended, or belongs to
+        another account.
+    """
+    target = next(
+        (row for row in live_sessions(db, user.id) if row.id == session_id), None
+    )
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    db.delete(target)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

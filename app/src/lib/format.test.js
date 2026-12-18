@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 
-import { formatBytes, formatUptime } from './format.js'
+import { formatBytes, formatSpan, formatUptime } from './format.js'
 
 describe('formatBytes', () => {
   test('small counts stay in bytes', () => {
@@ -47,5 +47,17 @@ describe('formatUptime', () => {
   test('a unit that is zero is skipped rather than shown', () => {
     // 2 days and 5 minutes: "2d 0h" would be worse than saying what is there.
     expect(formatUptime(2 * 86_400 + 5 * 60)).toBe('2d 5m')
+  })
+})
+
+describe('formatSpan', () => {
+  test('writes a whole number of the largest unit that divides it', () => {
+    expect(formatSpan(14 * 86_400)).toBe('14 days')
+    expect(formatSpan(365 * 86_400)).toBe('a year')
+    expect(formatSpan(730 * 86_400)).toBe('2 years')
+    expect(formatSpan(86_400)).toBe('a day')
+    expect(formatSpan(3600)).toBe('an hour')
+    expect(formatSpan(36 * 3600)).toBe('36 hours')
+    expect(formatSpan(90 * 60)).toBe('90 minutes')
   })
 })

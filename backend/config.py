@@ -117,8 +117,19 @@ class Settings(BaseSettings):
     access_token_ttl: str = "1h"
     """Lifetime of the bearer token presented on each request."""
 
-    refresh_token_ttl: str = "30d"
-    """Lifetime of the token that mints new access tokens."""
+    refresh_token_ttl: str = "14d"
+    """How long a sign-in lasts unused: a session not refreshed for this long ends.
+
+    Every refresh starts it again, so a device in use stays signed in, up to
+    `session_lifetime`.
+    """
+
+    session_lifetime: str = "365d"
+    """The longest a sign-in lasts, however much it is used.
+
+    After this, even a device in daily use signs in again, and with it answers
+    the second factor again.
+    """
 
     password_min_length: int = 8
     """Minimum accepted password length. The only password rule."""
@@ -165,9 +176,20 @@ class Settings(BaseSettings):
         Returns
         -------
         datetime.timedelta
-            Parsed refresh token lifetime.
+            Parsed time a sign-in lasts unused.
         """
         return _parse_duration(self.refresh_token_ttl)
+
+    @property
+    def session_max(self) -> timedelta:
+        """Return `session_lifetime` as a timedelta.
+
+        Returns
+        -------
+        datetime.timedelta
+            Parsed longest lifetime of a sign-in.
+        """
+        return _parse_duration(self.session_lifetime)
 
     @property
     def login_lockout_window_delta(self) -> timedelta:

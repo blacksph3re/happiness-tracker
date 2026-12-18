@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Response, status
 from sqlalchemy import select
 
 from config import get_settings
-from deps import CurrentUser, DbSession
+from deps import CurrentSession, CurrentUser, DbSession
 from models import PushSubscription
 from schemas import PushEndpoint, PushKey, PushSubscriptionIn, PushSubscriptionOut
 
@@ -98,7 +98,10 @@ def list_subscriptions(user: CurrentUser, db: DbSession) -> list[PushSubscriptio
     ),
 )
 def register(
-    payload: PushSubscriptionIn, user: CurrentUser, db: DbSession
+    payload: PushSubscriptionIn,
+    user: CurrentUser,
+    session: CurrentSession,
+    db: DbSession,
 ) -> PushSubscription:
     """Store or refresh one browser's subscription.
 
@@ -108,6 +111,8 @@ def register(
         The subscription as the browser reports it.
     user : User
         The authenticated user.
+    session : LoginSession
+        The sign-in registering it, which the subscription now belongs to.
     db : sqlalchemy.orm.Session
         Active database session.
 
@@ -137,6 +142,10 @@ def register(
 
     subscription = stored or PushSubscription(endpoint=payload.endpoint)
     subscription.user_id = user.id
+    # Moved to whichever sign-in registered it last, so that ending that
+    # sign-in is what stops the notifications, and ending an earlier one on the
+    # same browser does not.
+    subscription.session_id = session.id
     subscription.p256dh = payload.p256dh
     subscription.auth = payload.auth
     subscription.label = payload.label

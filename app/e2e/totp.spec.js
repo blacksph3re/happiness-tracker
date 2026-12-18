@@ -287,7 +287,7 @@ test('a toast does not follow a sign-out onto the form', async ({ page }) => {
   await page.getByRole('button', { name: 'Turn it on' }).click()
   await expect(page.locator('[data-toast]')).toBeVisible()
 
-  await page.getByRole('button', { name: 'Sign out' }).click()
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
   // Read once, not polled: a toast times itself out after five seconds, so a
   // poll for none passes against a toast that followed the sign-out.

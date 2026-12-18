@@ -1,5 +1,6 @@
 <script>
   import { storeTokens, unwrap } from '../lib/api.js'
+  import { deviceLabel } from '../lib/device-label.js'
   import { login as loginCall, loginTotp } from '../lib/generated/sdk.gen'
   import { navigate } from '../lib/router.js'
 
@@ -66,7 +67,7 @@
     error = ''
     try {
       const result = await unwrap(() =>
-        loginCall({ body: { username, password }, auth: false })
+        loginCall({ body: { username, password, device: deviceLabel() }, auth: false })
       )
       if (result.status === 'totp_required') {
         challenge = result.totp_token
@@ -92,7 +93,10 @@
     try {
       storeTokens(
         await unwrap(() =>
-          loginTotp({ body: { totp_token: challenge, code }, auth: false })
+          loginTotp({
+            body: { totp_token: challenge, code, device: deviceLabel() },
+            auth: false,
+          })
         )
       )
     } catch (failure) {

@@ -62,7 +62,7 @@ def main() -> int:
             return 1
 
         had_one = user.totp_confirmed_at is not None
-        clear_totp(user)
+        clear_totp(db, user)
         db.commit()
 
     # Said plainly either way. "Nothing was enrolled" is the answer to a

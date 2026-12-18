@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { dayLabel, rollClock, streak } from './day.js'
+import { dayLabel, momentLabel, rollClock, streak } from './day.js'
 
 describe('streak', () => {
   it('counts consecutive days ending today', () => {
@@ -109,5 +109,42 @@ describe('rollClock', () => {
   it('carries across a month and a year', () => {
     expect(rollClock('2026-01-01', '00:02', -5)).toEqual({ day: '2025-12-31', clock: '23:57' })
     expect(rollClock('2028-02-28', '23:30', 60)).toEqual({ day: '2028-02-29', clock: '00:30' })
+  })
+})
+
+describe('momentLabel', () => {
+  /** A date the way the browser's own formatter writes it, so the test is locale-proof. */
+  const date = (year, month, day, withYear) =>
+    new Date(year, month - 1, day).toLocaleDateString(undefined, {
+      day: 'numeric',
+      month: 'short',
+      ...(withYear ? { year: 'numeric' } : {}),
+    })
+
+  // Instants are UTC, as the API sends them; vitest runs in Europe/Berlin.
+  it('says today and yesterday by the local day, with the time when asked', () => {
+    expect(momentLabel('2026-12-18T20:40:00', '2026-12-18', { clock: true })).toBe('today 21:40')
+    expect(momentLabel('2026-12-17T20:40:00', '2026-12-18', { clock: true })).toBe(
+      'yesterday 21:40'
+    )
+    expect(momentLabel('2026-12-18T08:05:00', '2026-12-18')).toBe('today')
+  })
+
+  it('reads the day where the device is, not in UTC', () => {
+    // 23:30 UTC on the 17th is half past midnight on the 18th in Berlin.
+    expect(momentLabel('2026-12-17T23:30:00', '2026-12-18', { clock: true })).toBe('today 00:30')
+  })
+
+  it('gives an older day as a date, and a day in another year with its year', () => {
+    expect(momentLabel('2026-11-09T10:00:00', '2026-12-18', { clock: true })).toBe(
+      date(2026, 11, 9, false)
+    )
+    expect(momentLabel('2025-07-02T10:00:00', '2026-12-18')).toBe(date(2025, 7, 2, true))
+  })
+
+  it('takes the year from the day it is given, not from the clock', () => {
+    // A page left open over New Year passes the new day in; the old year is now
+    // another year.
+    expect(momentLabel('2026-12-30T10:00:00', '2027-01-02')).toBe(date(2026, 12, 30, true))
   })
 })

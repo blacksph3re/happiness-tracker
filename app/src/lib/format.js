@@ -56,3 +56,31 @@ export function formatUptime(seconds) {
     .map(([unit, amount]) => `${amount}${unit}`)
     .join(' ')
 }
+
+/** Units for `formatSpan`, largest first, with the article for one of them. */
+const SPANS = [
+  ['year', 'a year', 365 * 86_400],
+  ['day', 'a day', 86_400],
+  ['hour', 'an hour', 3600],
+  ['minute', 'a minute', 60],
+]
+
+/**
+ * A configured length of time in words: `14 days`, `a year`.
+ *
+ * For a setting the server reports in seconds, which is always a whole number
+ * of something, so it is written in the largest unit that divides it exactly.
+ *
+ * @param {number} seconds
+ * @returns {string} Such as `14 days`, `a year` or `90 minutes`.
+ */
+export function formatSpan(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0))
+  const [unit, one, size] = SPANS.find(([, , size]) => total % size === 0 && total >= size) ?? [
+    'second',
+    'a second',
+    1,
+  ]
+  const count = total / size
+  return count === 1 ? one : `${count} ${unit}s`
+}

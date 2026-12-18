@@ -1,6 +1,7 @@
 import { get, writable } from 'svelte/store'
 
 import { unwrap } from './api.js'
+import { deviceLabel } from './device-label.js'
 import { keyBytes } from './push-key.js'
 import {
   forgetPushSubscription,
@@ -49,16 +50,6 @@ export function pushAvailable() {
     'PushManager' in window &&
     'Notification' in window
   )
-}
-
-/** A short name for this device, so a list of them can be told apart. */
-function deviceLabel() {
-  const agent = navigator.userAgent
-  if (/iPhone|iPad|iPod/.test(agent)) return 'iPhone or iPad'
-  if (/Android/.test(agent)) return 'Android'
-  if (/Macintosh/.test(agent)) return 'Mac'
-  if (/Windows/.test(agent)) return 'Windows'
-  return 'This device'
 }
 
 /**
