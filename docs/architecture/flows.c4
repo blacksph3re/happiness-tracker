@@ -119,16 +119,18 @@ views {
   dynamic view authentication {
     title 'Auth — signing in and staying in'
     description '
-      Bearer tokens in localStorage, checked on every request. The reverse proxy
-      in front of the deployment adds its own layer and is deliberately not
-      drawn here — this is what the app asserts on its own.
+      Bearer tokens in localStorage, checked on every request. Nothing in front
+      of the app checks who is asking: this view is all of it, and an account
+      without a second factor is guarded by its password alone.
 
-      What holds it up: passwords are argon2 hashes; both tokens are HS256 over
-      JWT_SECRET, which has no default and crashes the server when missing; each
-      token names its sign-in, whose row is re-read on every request, so signing
-      a device out, changing a password or deleting an account takes effect at
-      once; and every query is filtered by user_id, so a valid token still
-      reaches only its own rows.
+      What holds it up: passwords are argon2 hashes, two hashed at a time; one
+      failure budget per username covers every check of a secret, the password
+      at login and in the change form and a code at login and when turning the
+      second factor off; both tokens are HS256 over JWT_SECRET, which has no
+      default and crashes the server when missing; each token names its sign-in,
+      whose row is re-read on every request, so signing a device out, changing a
+      password or deleting an account takes effect at once; and every query is
+      filtered by user_id, so a valid token still reaches only its own rows.
     '
 
     owner -> tracker.spa.spaShared.routerLib 'email and password'

@@ -240,6 +240,32 @@ test('the preview renders the markdown and keeps the script out of it', async ({
   await expect(box.locator('[data-field="description"]')).toHaveValue(/# Cats/)
 })
 
+test('a description cannot draw a form or restyle the page', async ({ page, account }) => {
+  // The text may be somebody else's: a member of a shared list writes into the
+  // same tasks. A form posting elsewhere, laid over the app, is a sign-in page
+  // of theirs inside this one.
+  await makeTodo(account, { title: 'Feed the cat' })
+  const box = await open(page, 'Feed the cat')
+
+  await box
+    .locator('[data-field="description"]')
+    .fill(
+      '<form action="https://elsewhere.invalid/x" method="post">' +
+        '<input name="password" type="password"><button>Sign in again</button></form>\n\n' +
+        '<div style="position:fixed;inset:0">Covering</div>\n\n' +
+        '<style>body { display: none }</style>\n\n' +
+        '- [ ] still a task list'
+    )
+  await box.locator('[data-preview-toggle]').click()
+
+  const preview = box.locator('[data-preview]')
+  await expect(preview.locator('input[type="checkbox"]')).toHaveCount(1)
+  await expect(preview.locator('form')).toHaveCount(0)
+  await expect(preview.locator('style')).toHaveCount(0)
+  await expect(preview.locator('[style]')).toHaveCount(0)
+  await expect(preview).toContainText('Covering')
+})
+
 test('steps are added, ticked, reordered and deleted, and the card counts them', async ({
   page,
   account,

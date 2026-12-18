@@ -54,10 +54,11 @@ so the screen and the `.xlsx` cannot drift apart. `deductions.js` on the client
 is the single deliberate exception, and only to preview a rule that has not been
 saved yet.
 
-The deployment's reverse proxy — SSL termination and a second authentication
-layer — is deliberately absent from `authentication`. That view is what the
-application asserts on its own, which is the part that stays true if the proxy
-is ever misconfigured.
+`authentication` is the whole of what stands between a stranger and an
+account: nothing in front of the application checks who is asking. A password,
+a second factor where the account has enrolled one, and one failure budget per
+username are all there is, so an account without a second factor is guarded by
+its password alone.
 
 ## Keeping it true
 

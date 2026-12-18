@@ -68,6 +68,16 @@ current generation each time and stay one step behind for ever.
 
 _pwd_context = CryptContext(schemes=["argon2"], deprecated="auto")
 
+HASH_SLOTS = 2
+"""How many passwords are hashed at once; the rest wait their turn.
+
+Each Argon2 hash fills 64 MiB while it runs, and logins arrive in bursts: twenty
+at once would hold well over a gigabyte, enough to exhaust the process, whose
+restart would also forget every lockout count. Hashing is bound by the CPU, so
+on a small machine a third hash at the same moment finishes no sooner anyway."""
+
+_hash_slots = threading.BoundedSemaphore(HASH_SLOTS)
+
 _DUMMY_PASSWORD_HASH = _pwd_context.hash("no account uses this password")
 """A real Argon2 hash that nothing will ever match.
 
@@ -137,7 +147,8 @@ def hash_password(password: str) -> str:
     str
         The encoded Argon2 hash, safe to persist.
     """
-    return _pwd_context.hash(password)
+    with _hash_slots:
+        return _pwd_context.hash(password)
 
 
 def verify_password(password: str, password_hash: str | None) -> bool:
@@ -159,7 +170,8 @@ def verify_password(password: str, password_hash: str | None) -> bool:
         None, since the dummy hash matches nothing.
     """
     try:
-        return _pwd_context.verify(password, password_hash or _DUMMY_PASSWORD_HASH)
+        with _hash_slots:
+            return _pwd_context.verify(password, password_hash or _DUMMY_PASSWORD_HASH)
     except ValueError:
         return False
 

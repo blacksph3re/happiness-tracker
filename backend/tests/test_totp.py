@@ -240,6 +240,26 @@ def test_disabling_needs_a_current_code(client, admin_headers, enrolled):
     assert sign_in(client).json()["status"] == "totp_required"
 
 
+def test_wrong_codes_lock_turning_the_second_factor_off(
+    client, admin_headers, enrolled
+):
+    """A copied sign-in cannot guess its way out of the second factor."""
+    for _ in range(5):
+        refused = client.request(
+            "DELETE", "/api/me/totp", json={"code": "000000"}, headers=admin_headers
+        )
+        assert refused.status_code == 400
+
+    locked = client.request(
+        "DELETE",
+        "/api/me/totp",
+        json={"code": code_at(enrolled)},
+        headers=admin_headers,
+    )
+    assert locked.status_code == 429
+    assert client.get("/api/me", headers=admin_headers).json()["totp_enabled"]
+
+
 def test_disabling_signs_other_sessions_out(client, admin_headers, enrolled):
     removed = client.request(
         "DELETE",

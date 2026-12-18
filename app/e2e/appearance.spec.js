@@ -138,6 +138,16 @@ test('match device follows the device both ways, live', async ({ page }) => {
   await expectTheme(page, 'dark')
 })
 
+/**
+ * The content security policy the deployed site sends with every page. The test
+ * server sends none, so a test that needs the page to live under it adds it to
+ * the document itself. No inline script: `default-src 'self'` covers scripts.
+ */
+const SITE_POLICY =
+  "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; " +
+  "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; " +
+  "form-action 'self'"
+
 test.describe('before the app has run', () => {
   // A worker would serve the bundle out of its cache, past the route below.
   test.use({ serviceWorkers: 'block' })
@@ -147,8 +157,8 @@ test.describe('before the app has run', () => {
     await choice(page, 'Light').click()
     await expectTheme(page, 'light')
 
-    // No script of the app's own runs after this: whatever paints light is the
-    // inline lines in `index.html`.
+    // No script of the bundle runs after this: whatever paints light is the
+    // early script, `public/appearance.js`.
     let blocked = 0
     await page.route(/\/assets\/.*\.js$/, (route) => {
       blocked += 1
@@ -158,7 +168,7 @@ test.describe('before the app has run', () => {
     await expect(page.locator('#app')).toBeEmpty()
     expect(blocked).toBeGreaterThan(0)
     await expectTheme(page, 'light')
-    // The inline lines carry their own copy of the light ground for the browser
+    // The early script carries its own copy of the light ground for the browser
     // bar, since no stylesheet token can be read that early; it must match.
     const early = await painted(page)
     const [earlyBar] = Object.values(await resolveColours(page, { bar: early.themeColour }))
@@ -173,6 +183,38 @@ test.describe('before the app has run', () => {
     await page.reload()
     await expect(page.locator('#app')).toBeEmpty()
     await expectTheme(page, 'light')
+  })
+
+  test('a light device reads light before the bundle loads under the site’s policy', async ({
+    page,
+  }) => {
+    await page.goto('/settings')
+    await choice(page, 'Light').click()
+    await expectTheme(page, 'light')
+
+    /** @type {string[]} */
+    const refused = []
+    page.on('console', (message) => {
+      if (/Content Security Policy/i.test(message.text())) refused.push(message.text())
+    })
+    await page.route(
+      (url) => url.pathname === '/settings',
+      async (route) => {
+        const response = await route.fetch()
+        await route.fulfill({
+          response,
+          headers: { ...response.headers(), 'content-security-policy': SITE_POLICY },
+        })
+      }
+    )
+    await page.route(/\/assets\/.*\.js$/, (route) => route.abort())
+    await page.reload()
+    await expect(page.locator('#app')).toBeEmpty()
+
+    // Only the early lines can have painted this, and only if the policy let
+    // them run: an inline script it would refuse, a file of the site's own not.
+    await expectTheme(page, 'light')
+    expect(refused).toEqual([])
   })
 })
 

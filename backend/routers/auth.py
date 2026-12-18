@@ -27,6 +27,7 @@ from security import (
     TOTP_TOKEN_TTL,
     TOTP_TOKEN_TYPE,
     LoginLocked,
+    LoginThrottle,
     TokenError,
     clear_totp,
     create_token,
@@ -55,6 +56,40 @@ APP_VERSION = app_version()
 Read from `version.py`, which reads `pyproject.toml`: one declaration, so the
 packaging metadata and what the app tells the world cannot disagree.
 """
+
+
+def _budget_for(username: str) -> LoginThrottle:
+    """Return the failure budget `username` spends, refusing if it is spent.
+
+    One budget per username covers every check of a secret: the password at
+    login and in the change form, and a code at login and when turning the
+    second factor off. Together they allow no more guesses than any one alone,
+    so a copied sign-in gains nothing by guessing from inside the account.
+
+    Parameters
+    ----------
+    username : str
+        The username as submitted, not necessarily a real account.
+
+    Returns
+    -------
+    security.LoginThrottle
+        The process-wide throttle, to record the outcome on.
+
+    Raises
+    ------
+    fastapi.HTTPException
+        With status 429 while `username` has failed too many times recently.
+    """
+    throttle = get_login_throttle()
+    try:
+        throttle.check(username)
+    except LoginLocked as locked:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=lockout_message(locked.retry_after),
+        ) from None
+    return throttle
 
 
 @router.get(
@@ -116,14 +151,7 @@ def login(payload: LoginRequest, db: DbSession) -> LoginResult:
         account exists, so neither response can be used to enumerate
         accounts.
     """
-    throttle = get_login_throttle()
-    try:
-        throttle.check(payload.username)
-    except LoginLocked as locked:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=lockout_message(locked.retry_after),
-        ) from None
+    throttle = _budget_for(payload.username)
 
     user = db.execute(
         select(User).where(User.username == payload.username)
@@ -203,14 +231,7 @@ def login_totp(payload: TotpChallenge, db: DbSession) -> TokenPair:
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials"
         )
 
-    throttle = get_login_throttle()
-    try:
-        throttle.check(user.username)
-    except LoginLocked as locked:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=lockout_message(locked.retry_after),
-        ) from None
+    throttle = _budget_for(user.username)
 
     secret = open_totp_secret(user.totp_secret)
     step = (
@@ -355,7 +376,9 @@ def change_own_password(
     fastapi.HTTPException
         With status 403 when `current_password` does not match.
     """
+    throttle = _budget_for(user.username)
     if not verify_password(payload.current_password, user.password_hash):
+        throttle.record_failure(user.username)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Current password is wrong"
         )
@@ -608,7 +631,9 @@ def disable_totp(payload: TotpCode, user: CurrentUser, db: DbSession) -> None:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No second factor is enrolled.",
         )
+    throttle = _budget_for(user.username)
     if verify_totp(secret, payload.code, user.totp_last_step) is None:
+        throttle.record_failure(user.username)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="That code is not right.",

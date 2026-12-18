@@ -203,14 +203,17 @@ JS (dropdowns, modals, tooltips) is not imported, as nothing used it.
   variables (`.section-time`), so a *data* colour must not be a rebound token.
 - **Light theme** is `:root[data-theme='light']` rebinding tokens — every new
   token needs a light value. Appearance is per device (`ht.appearance`), applied
-  by an inline script in `index.html` that also sets `theme-color` (must equal
-  the light `--color-ink`; tested). `--color-white` is the dark ink in light, so
-  white-in-both is `bg-sheet`. Filled controls get light text from a base rule
-  naming `.bg-dusk`, `.bg-dusk-lift`, `hover:bg-dusk-lift`, `.btn-filled` — add
-  new filled kinds there. Charts read colours with `themeToken()` inside a
-  `$derived`, never hex. `theme.test.js` holds 4.5:1 in both themes (dark's
-  known misses on accent fills are the owner's call). Light lifts the
-  `disabled:opacity-*` utilities in `app.css`.
+  before paint by `public/appearance.js`, a classic script in `index.html`'s
+  head, which also sets `theme-color` (must equal the light `--color-ink`;
+  tested). **No inline scripts**: the site's content security policy runs none,
+  and the test server sends no policy, so nothing else notices (`SITE_POLICY` in
+  `e2e/appearance.spec.js` is its copy). `--color-white` is the dark ink in
+  light, so white-in-both is `bg-sheet`. Filled controls get light text from a
+  base rule naming `.bg-dusk`, `.bg-dusk-lift`, `hover:bg-dusk-lift`,
+  `.btn-filled` — add new filled kinds there. Charts read colours with
+  `themeToken()` inside a `$derived`, never hex. `theme.test.js` holds 4.5:1 in
+  both themes (dark's known misses on accent fills are the owner's call). Light
+  lifts the `disabled:opacity-*` utilities in `app.css`.
 - **Buttons are a kind**: `.btn-filled` (16px radius), `.btn-outline`,
   `.btn-danger` (6px), 44px tall. Hover per kind: outlined `border-white/40`,
   destructive `border-ember`, filled `bg-dusk-lift`, card `border-white/30` +
@@ -515,6 +518,10 @@ JS (dropdowns, modals, tooltips) is not imported, as nothing used it.
   carries `away: true` (decided when built); members see no owner-only controls;
   a list missing from a read takes its tasks off the device; refusals about
   another's list are reworded and re-read at once.
+- **A description is rendered through `renderMarkdown`** (marked, then
+  DOMPurify), never `{@html}` on its own. It may be another member's text, so
+  forms, `<style>` and inline styles are taken out on top of DOMPurify's list,
+  which keeps all three; task-list checkboxes stay.
 - A gesture that moves a row out of view toasts where it went. A control that
   removes several rows asks first, as removing one does. A control may not claim
   what its zone cannot see.
@@ -617,7 +624,7 @@ Do not reopen without being asked.
 | VAPID keys | Optional, all three or none; absent means push is off. Rotating them silently re-enrols every device. Never in the database |
 | Second factor | TOTP, opt-in, at login only. No recovery codes: an admin clears a user, `scripts/clear_totp.py` clears an admin. Clearing ends every sign-in, the asker's included |
 | Sign-ins | A row per device (`login_sessions`), named by the client (`lib/device-label.js`); every token carries `sid`, and each request reads the row. Refresh tokens rotate; the one replaced is answered again for a minute (two tabs racing), and after that presenting it ends the session. Ends unused for 14 days or a year after signing in, both derived on read. A password change ends every other device; an admin reset and clearing TOTP end all. Ids are `AUTOINCREMENT`, as a reused id would revive an ended session's tokens. No IP, no location, no rename, no sign-out-all; admins see only their own |
-| Login attempts | 5 failures per submitted username per 15 minutes, in memory; never keyed on IP. Locked usernames answer 429 whether or not they exist |
+| Login attempts | 5 failures per submitted username per 15 minutes, in memory; never keyed on IP. Locked usernames answer 429 whether or not they exist. One budget covers every check of a secret: the password at login and in the change form, a code at login and when turning the second factor off (`_budget_for`). Argon2 hashes run `HASH_SLOTS` (2) at a time: thirty at once ran a 1 GB process out of memory |
 | Schema | The server never creates tables |
 | Deployment | Nothing about it in the repo: no domain, host, path or setup. It lives in the uncommitted `deploy/` and `DEPLOYMENT_PLAN.md` |
 | Production dependencies | Only what the server imports: plain `fastapi` and `uvicorn`, never `fastapi[standard]`. `httpx2` (Starlette's test client), `beartype` and `holidays` (the public-holiday reference) are dev-only. `.dockerignore` keeps tests, seeds and generators out; `clear_totp.py` ships |

@@ -93,9 +93,7 @@ def bad_tokens():
         "wrong_key": __import__("jwt").encode(
             {"sub": "1", "typ": "access", "exp": 9999999999}, "another-secret"
         ),
-        "refresh_as_access": security.create_token(
-            1, "refresh", timedelta(minutes=5)
-        ),
+        "refresh_as_access": security.create_token(1, "refresh", timedelta(minutes=5)),
     }
 
 
@@ -429,6 +427,30 @@ def test_and_the_next_one_finds_it_clean(client):
     # Not `totp_required`: the database is this test's own, and an enrolment
     # from the test above would mean they are sharing one.
     assert body.json()["status"] == "complete"
+
+
+def test_wrong_current_passwords_lock_the_password_change(client, admin_headers):
+    """A copied sign-in cannot guess the password through the change form."""
+    attempt = {"current_password": "wrong", "new_password": "a-new-password"}
+    for _ in range(5):
+        refused = client.put("/api/me/password", headers=admin_headers, json=attempt)
+        assert refused.status_code == 403
+
+    right = {"current_password": "admin-password", "new_password": "a-new-password"}
+    locked = client.put("/api/me/password", headers=admin_headers, json=right)
+    assert locked.status_code == 429
+    assert locked.json()["detail"].startswith("Too many attempts.")
+
+    # One budget with the login form, so the two together allow no more
+    # guesses than either alone.
+    login = {"username": "admin", "password": "admin-password"}
+    assert client.post("/api/login", json=login).status_code == 429
+
+    # Nothing changed: once the lockout is over, the old password still works.
+    import security
+
+    security.get_login_throttle().clear("admin")
+    assert client.post("/api/login", json=login).status_code == 200
 
 
 def test_a_lockout_says_roughly_how_long_it_lasts(client):

@@ -4,7 +4,7 @@
  * **Per device, never per account.** A phone read in bed and a laptop at a desk
  * reasonably want different answers, and a value on the device is one that
  * works offline and can be applied before the first paint — which is what the
- * inline lines in `index.html` do with the same key, so a light device never
+ * early script, `public/appearance.js`, does with the same key, so a light device never
  * flashes dark on launch. This module takes over once the bundle runs: it keeps
  * `data-theme` on `<html>` in step with the choice and, for *Match device*,
  * with `prefers-color-scheme` as it changes.
@@ -16,7 +16,7 @@
  * action building chart options from it redraws when the theme changes.
  */
 
-/** The `localStorage` key, shared with the inline script in `index.html`. */
+/** The `localStorage` key, shared with the early script in `public/appearance.js`. */
 export const APPEARANCE_KEY = 'ht.appearance'
 
 /** The three choices, in the order Settings draws them. The first is the default. */

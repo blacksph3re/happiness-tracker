@@ -50,5 +50,13 @@ export function renderMarkdown(text) {
   // stripped before the hook can normalise it. That the pair really is on the
   // rendered link is asserted from the outside, in `todos-modal.spec.js`,
   // rather than reasoned about here.
-  return DOMPurify.sanitize(html, { ADD_ATTR: ['target', 'rel'] })
+  //
+  // A form and inline styles are taken out on top of DOMPurify's own list. The
+  // text may be another member's, in a shared list, and with them it could lay a
+  // sign-in form of its own over the app that posts somewhere else.
+  return DOMPurify.sanitize(html, {
+    ADD_ATTR: ['target', 'rel'],
+    FORBID_TAGS: ['form', 'style'],
+    FORBID_ATTR: ['style'],
+  })
 }
