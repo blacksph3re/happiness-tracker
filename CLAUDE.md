@@ -185,8 +185,8 @@ Imports point **inward to the shared zone, never across**:
 ## Styling
 
 Tailwind v4 + Flowbite, configured in `app/src/app.css` (no
-`tailwind.config.js`; Flowbite JS via `src/main.js`, `initFlowbite()` for late
-renders).
+`tailwind.config.js`). Only Flowbite's CSS is used, its theme and plugin; its
+JS (dropdowns, modals, tooltips) is not imported, as nothing used it.
 
 - **Use the app's tokens** from `@theme static` (`bg-ink`, `bg-ink-soft`,
   `text-paper`, `text-haze`, `bg-dusk`, `hover:bg-dusk-lift`, `border-ember`),
@@ -609,7 +609,7 @@ Do not reopen without being asked.
 | Login attempts | 5 failures per submitted username per 15 minutes, in memory; never keyed on IP. Locked usernames answer 429 whether or not they exist |
 | Schema | The server never creates tables |
 | Deployment | A VM behind nginx (TLS, second auth layer). The domain is an environment variable, never in the repo |
-| Production dependencies | Only what the server imports: plain `fastapi` and `uvicorn`, never `fastapi[standard]`. `httpx`, `beartype` and `holidays` (the public-holiday reference) are dev-only. `.dockerignore` keeps tests, seeds and generators out; `clear_totp.py` ships |
+| Production dependencies | Only what the server imports: plain `fastapi` and `uvicorn`, never `fastapi[standard]`. `httpx2` (Starlette's test client), `beartype` and `holidays` (the public-holiday reference) are dev-only. `.dockerignore` keeps tests, seeds and generators out; `clear_totp.py` ships |
 | TypeScript | Held at 6 for `openapi-ts` until it supports 7 |
 | Answers | Never deleted; re-answering overwrites (last write wins on the device clock) |
 | Scores | Over scaled questions only |
