@@ -289,7 +289,9 @@ renders).
   under 15 minutes more, in minutes and quarter hours, where the least was
   reached by emptying long days into short ones) — fewest transfers, least
   time moved, fewest additions moved, least deducted, time kept earliest. The
-  page says the least possible whenever the allowance took more.
+  page says the least possible whenever the allowance took more. Above the
+  moves, the week's totals — tracked, reported as tracked, reported as
+  allocated — are sums of the rows, and a rule's additions are said beneath.
   `lib/time/allocate.js` is an **exact** search, held to brute force on the
   whole order and to a time budget; it needs a cap, so a rule without one shows
   *Allocate* disabled with its reason in a pointer label. Its rows lay out by

@@ -1,31 +1,31 @@
 [project]
 name = "backend"
-version = "0.15.1"
+version = "0.16.0"
 description = "Add your description here"
 readme = "README.md"
 license = "MPL-2.0"
 requires-python = ">=3.14"
 dependencies = [
-    "alembic>=1.20.0",
-    "cryptography>=50.0.2",
-    "fastapi>=0.143.0",
+    "alembic>=1.20.1",
+    "cryptography>=51.0.1",
+    "fastapi>=0.168.2",
     "passlib[argon2]>=1.7.4",
-    "pydantic-settings>=2.15.0",
+    "pydantic-settings>=2.16.4",
     "pyjwt>=2.15.1",
-    "pyotp>=2.10.0",
+    "pyotp>=2.12.5",
     "pywebpush>=2.5.0",
-    "sqlalchemy>=2.1.4",
-    "uvicorn>=0.54.0",
+    "sqlalchemy>=2.1.10",
+    "uvicorn>=0.58.0",
 ]
 
 [dependency-groups]
 dev = [
     "beartype>=0.22.9",
-    "holidays>=0.106",
-    "httpx>=0.28.1",
-    "pytest>=9.1.1",
-    "pytest-asyncio>=1.4.0",
-    "ruff>=0.16.10",
+    "holidays>=0.111",
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.8",
 ]
 
 [tool.ruff]

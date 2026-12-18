@@ -30,7 +30,8 @@
    * Nothing here is stored or written but the choice of step: the allocation is
    * worked out on the device by `allocateWeek` from the week's per-day tracked
    * time and the tag's rule, and the right-hand side is headed as not what was
-   * tracked. It feeds no total, no budget and no export.
+   * tracked. Its week totals are sums of the rows drawn; nothing here feeds a
+   * total elsewhere, a budget or an export.
    */
 
   const loaded = resource(
@@ -131,6 +132,22 @@
       ? allocateWeek({ days, rule, step: STEPS[unit], allowance: ALLOWANCE[unit] })
       : null
   )
+
+  /**
+   * The week's totals, summed from the days the rows draw, so the figures and
+   * the rows cannot disagree. Tracked time and additions are the same on both
+   * sides (nothing is created or removed), so only what is reported differs.
+   */
+  const totals = $derived.by(() => {
+    if (!allocation) return null
+    const sum = (states, key) => states.reduce((seconds, state) => seconds + state[key], 0)
+    return {
+      tracked: sum(allocation.before, 'tracked'),
+      added: sum(allocation.before, 'added'),
+      before: sum(allocation.before, 'reported'),
+      after: sum(allocation.after, 'reported'),
+    }
+  })
 
   /** Nothing to show yet because nothing has been read, not because there is nothing. */
   const loading = $derived(loaded.loading && ($timeEntries ?? []).length === 0)
@@ -270,6 +287,28 @@
            hidden for it. -->
       <p class="-mt-2 mb-4 text-sm text-haze" data-allocation-least>
         {`Least possible: ${formatDuration(allocation.deducted.least)}, by moving more.`}
+      </p>
+    {/if}
+
+    <!-- Three equal columns, a third of 320px (91px) each. "As tracked" and a
+         two-digit week at text-lg fit one with 15% to spare; text-xl did not. -->
+    <dl class="mb-6 grid grid-cols-3 gap-3" data-allocation-totals>
+      {#each [['tracked', 'Tracked'], ['before', 'As tracked'], ['after', 'Allocated']] as [which, label] (which)}
+        <div class="min-w-0">
+          <dt class="meta whitespace-nowrap">{label}</dt>
+          <dd
+            class="numeral mt-1 whitespace-nowrap text-lg font-semibold tabular-nums"
+            data-allocation-total={which}
+          >
+            {formatDuration(totals[which])}
+          </dd>
+        </div>
+      {/each}
+    </dl>
+    {#if totals.added}
+      <!-- Without it, tracked less what is deducted would not make either total. -->
+      <p class="-mt-4 mb-6 text-sm text-haze" data-allocation-added>
+        {`As tracked and allocated include ${formatDuration(totals.added)} of additions.`}
       </p>
     {/if}
 

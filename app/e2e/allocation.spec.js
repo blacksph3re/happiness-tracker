@@ -81,6 +81,47 @@ test('a week is drawn as tracked beside its allocation, with every move listed',
   await expect(day(page, '09')).not.toHaveAttribute('data-changed')
 })
 
+const total = (page, which) => page.locator(`[data-allocation-total="${which}"]`)
+
+test("the week's totals: what was tracked, and what it reports as tracked and as allocated", async ({
+  page,
+  account,
+}) => {
+  const { project } = await ruled(account, { add_minutes: 60, bands: [LUNCH, CAP_10] })
+  await threeDays(account, project)
+  await page.goto('/time/allocation?week=2026-06-08')
+
+  // 11h 30m tracked and an hour added to each of the three days: 14h 30m, less
+  // the two lunches as tracked, and less Monday's alone once Wednesday's
+  // addition has moved — the sums of the rows below.
+  await expect(page.locator('[data-allocation-totals] dt')).toHaveText([
+    'Tracked',
+    'As tracked',
+    'Allocated',
+  ])
+  await expect(total(page, 'tracked')).toHaveText('11h 30m')
+  await expect(total(page, 'before')).toHaveText('13h 30m')
+  await expect(total(page, 'after')).toHaveText('14h 00m')
+  await expect(page.locator('[data-allocation-added]')).toHaveText(
+    'As tracked and allocated include 3h 00m of additions.'
+  )
+})
+
+test('a rule that adds nothing leaves the totals without a word on additions', async ({
+  page,
+  account,
+}) => {
+  // Six hours: whichever day holds three of them owes the lunch, so nothing moves.
+  const { project } = await ruled(account, { bands: [LUNCH, CAP_10] })
+  for (const [date, hours] of [['08', 4], ['09', 2]]) await track(account, project, date, hours)
+  await page.goto('/time/allocation?week=2026-06-08')
+
+  await expect(total(page, 'tracked')).toHaveText('6h 00m')
+  await expect(total(page, 'before')).toHaveText('5h 30m')
+  await expect(total(page, 'after')).toHaveText('5h 30m')
+  await expect(page.locator('[data-allocation-added]')).toHaveCount(0)
+})
+
 test('a tag whose rule has no cap cannot be allocated, and says why', async ({
   page,
   account,
@@ -242,6 +283,28 @@ test('at 320px the two sides stack and nothing scrolls sideways', async ({ page,
     })
   )
   expect(pills).toEqual(pills.map(({ label }) => ({ label, lines: 1, fits: true })))
+
+  // The week's three totals share one row: each label and figure keeps one
+  // line in its third, with the same room to spare.
+  const totals = await page.locator('[data-allocation-totals] > div').evaluateAll((cells) =>
+    cells.flatMap((cell) =>
+      [...cell.querySelectorAll('dt, dd')].map((node) => {
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        return {
+          text: node.textContent.trim(),
+          lines: new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size,
+          fits: range.getBoundingClientRect().width * 1.15 <= cell.clientWidth,
+        }
+      })
+    )
+  )
+  expect(totals).toHaveLength(6)
+  expect(totals).toEqual(totals.map(({ text }) => ({ text, lines: 1, fits: true })))
+  const tops = await page
+    .locator('[data-allocation-total]')
+    .evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().top)))
+  expect(new Set(tops).size, 'the three totals sit in one row').toBe(1)
 
   let worst = 0
   for (let at = 0; at < 8; at += 1) {

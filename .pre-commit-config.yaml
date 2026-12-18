@@ -2,7 +2,7 @@
 # The frontend is not covered: nothing here lints JavaScript or Svelte.
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.16.2
+    rev: v0.17.8
     hooks:
       - id: ruff-check
         name: ruff (backend)
